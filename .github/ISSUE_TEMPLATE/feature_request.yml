@@ -1,0 +1,38 @@
+name: Feature request
+description: Propose a scoped improvement with compatibility and safety impact.
+title: "[FEATURE] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and motivation
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Architecture, data-contract and downstream impact
+  - type: textarea
+    id: validation
+    attributes:
+      label: Acceptance criteria and validation plan
+    validations:
+      required: true
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety constraints
+      options:
+        - label: This does not introduce a competing canonical market-data collector.
+          required: true
+        - label: This does not implicitly enable live trading or order submission.
+          required: true
+        - label: No secrets or private account data are included.
+          required: true
