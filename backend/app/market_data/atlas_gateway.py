@@ -190,7 +190,7 @@ class AtlasGatewaySpotAdapter:
                 or not isinstance(verified_groups, int)
                 or verified_groups < 2
                 or not isinstance(accepted_sources, list)
-                or len(set(item for item in accepted_sources if isinstance(item, str))) < 2
+                or len({item for item in accepted_sources if isinstance(item, str)}) < 2
                 or not isfinite(uncertainty)
                 or uncertainty > 100.0
                 or gate.get("pit_certified") is not False
