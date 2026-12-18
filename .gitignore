@@ -1,48 +1,46 @@
-# Python
 __pycache__/
 *.py[cod]
 .pytest_cache/
-.mypy_cache/
 .ruff_cache/
-.coverage
-htmlcov/
-
-# Virtual environments
 .venv/
-venv/
-env/
-
-# Secrets and local configuration
 .env
 .env.*
 !.env.example
-config.json
-secrets*.json
-credentials*.json
-token*.json
-.secrets/
-*.pem
-*.key
-*.p12
-*.pfx
-id_rsa*
-id_ed25519*
+node_modules/
+dist/
+# Python packaging artifacts
+*.egg-info/
+# TypeScript build cache
+*.tsbuildinfo
+# Local backups
+/backups/
 
-# Runtime data and local state
-data/
-logs/
-*.log
-*.tmp
-*.bak*
-*.db
-*.db-wal
-*.db-shm
-holdout_vault.json
-holdout_vault.json.lock
-strategy_validation_evidence.json
+# Windows native runtime artifacts
+/runtime/
 
-# Operating system / editor
-.DS_Store
-Thumbs.db
-.idea/
-.vscode/
+# Generated test databases and local runtime logs
+/backend/runtime/pytest-tmp-audit/
+/backend/runtime/audit-full-20261215/
+/backend/runtime/*.log
+# Local runtime databases, pytest artifacts and logs
+/backend/runtime/
+# Local recovery copies are retained on disk, never versioned
+*.bak
+*.bak-*
+*.backup
+*.backup-*
+*.before
+*.pre_*
+*.old
+*.bak_*
+*.backup_*
+
+# Local diagnostic probes and experimental scripts (retained, not released)
+scripts/windows/doctor-v2-test.ps1
+scripts/windows/doctor.ps1.new
+scripts/windows/process-identity-lab.ps1
+scripts/windows/process-identity-test.ps1
+scripts/windows/process-metadata-test.ps1
+scripts/windows/process-metadata-v2-lab.ps1
+scripts/windows/start-v2-test.ps1
+scripts/windows/stop-v2-test.ps1
