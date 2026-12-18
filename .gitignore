@@ -34,3 +34,13 @@ dist/
 *.old
 *.bak_*
 *.backup_*
+
+# Local diagnostic probes and experimental scripts (retained, not released)
+scripts/windows/doctor-v2-test.ps1
+scripts/windows/doctor.ps1.new
+scripts/windows/process-identity-lab.ps1
+scripts/windows/process-identity-test.ps1
+scripts/windows/process-metadata-test.ps1
+scripts/windows/process-metadata-v2-lab.ps1
+scripts/windows/start-v2-test.ps1
+scripts/windows/stop-v2-test.ps1
