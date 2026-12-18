@@ -2,17 +2,12 @@ import asyncio
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from app.auth import current_user
+from app.auth import market_data_access
 from app.market_data.futures import FuturesMarketDataError
 from app.market_data.futures_analysis import analyze_futures_context
-from app.market_data.futures_history import (
-    BinanceUsdmFuturesHistoryAdapter,
-    BybitLinearFuturesHistoryAdapter,
-)
-from app.market_data.futures_routes import get_futures_provider
-from app.market_data.mark_price import (
-    BinanceUsdmMarkPriceAdapter,
-    BybitLinearMarkPriceAdapter,
+from app.market_data.futures_registry import (
+    get_futures_history_provider,
+    get_mark_price_provider,
 )
 from app.market_data.symbol import Symbol
 
@@ -27,7 +22,7 @@ async def futures_analysis(
     period: str = Query(default="1h"),
 ):
     """Return descriptive futures positioning context; never a trade instruction."""
-    current_user(request)
+    market_data_access(request)
     try:
         normalized = str(Symbol(symbol))
     except ValueError as exc:
@@ -38,18 +33,14 @@ async def futures_analysis(
             detail=f"Unsupported period. Choose one of: {', '.join(sorted(_PERIODS))}",
         )
 
-    configured = get_futures_provider()
-    if configured.name == "binance_usdm_futures":
-        history_adapter = BinanceUsdmFuturesHistoryAdapter()
-    elif configured.name == "bybit_linear_futures":
-        history_adapter = BybitLinearFuturesHistoryAdapter()
-    else:
-        raise HTTPException(status_code=503, detail="No historical futures provider configured")
-
-    if configured.name == "binance_usdm_futures":
-        price_adapter = BinanceUsdmMarkPriceAdapter()
-    else:
-        price_adapter = BybitLinearMarkPriceAdapter()
+    try:
+        history_adapter = get_futures_history_provider()
+        price_adapter = get_mark_price_provider()
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Futures analysis providers are not configured",
+        ) from exc
     try:
         history, mark_price = await asyncio.gather(
             history_adapter.fetch_history(normalized, period, 200),

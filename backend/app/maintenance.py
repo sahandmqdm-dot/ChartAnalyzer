@@ -11,11 +11,14 @@ from app.settings import settings
 async def prune_liquidations() -> int:
     if not settings.database_url:
         raise RuntimeError("DATABASE_URL is required for liquidation retention cleanup")
-    deleted = await delete_expired_liquidation_events(settings.liquidation_retention_days)
-    await close_database()
-    return int(deleted or 0)
 
-
+    try:
+        deleted = await delete_expired_liquidation_events(
+            settings.liquidation_retention_days
+        )
+        return int(deleted or 0)
+    finally:
+        await close_database()
 def main() -> None:
     parser = argparse.ArgumentParser(description="ChartAnalyzer database maintenance")
     parser.add_argument(

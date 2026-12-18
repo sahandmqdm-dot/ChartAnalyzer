@@ -8,6 +8,7 @@ from app.market_data.futures import (
     BinanceUsdmFuturesAdapter,
     BybitLinearFuturesAdapter,
     FuturesMarketDataError,
+    OKXLinearFuturesAdapter,
 )
 
 
@@ -93,3 +94,46 @@ async def test_futures_adapter_normalizes_http_errors():
     async with httpx.AsyncClient(transport=transport) as client:
         with pytest.raises(FuturesMarketDataError, match="request failed"):
             await BinanceUsdmFuturesAdapter(client).fetch_overview("BTCUSDT")
+
+
+@pytest.mark.asyncio
+async def test_okx_futures_adapter_normalizes_public_linear_market_data():
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+
+    def handler(request):
+        assert request.url.params.get("instId") in {"BTC-USDT-SWAP", "BTC-USDT"}
+        if request.url.path.endswith("/mark-price"):
+            row = {"instId": "BTC-USDT-SWAP", "markPx": "46718.7", "ts": str(now_ms)}
+        elif request.url.path.endswith("/funding-rate"):
+            row = {"instId": "BTC-USDT-SWAP", "fundingRate": "-0.0001",
+                   "nextFundingTime": str(now_ms + 3_600_000), "ts": str(now_ms)}
+        elif request.url.path.endswith("/open-interest"):
+            row = {"instId": "BTC-USDT-SWAP", "oi": "3156", "oiCcy": "31.56",
+                   "oiUsd": "1471795", "ts": str(now_ms)}
+        else:
+            row = {"instId": "BTC-USDT", "idxPx": "46733.2", "ts": str(now_ms)}
+        return httpx.Response(200, json={"code": "0", "data": [row], "msg": ""})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await OKXLinearFuturesAdapter(client).fetch_overview("btcusdt")
+
+    assert result.provider == "okx_linear_futures"
+    assert result.market_type == "linear_perpetual"
+    assert result.symbol == "BTCUSDT"
+    assert result.mark_price == Decimal("46718.7")
+    assert result.index_price == Decimal("46733.2")
+    assert result.funding_rate == Decimal("-0.0001")
+    assert result.open_interest == Decimal(3156)
+    assert result.open_interest_value == Decimal(1471795)
+    assert result.next_funding_time is not None
+
+
+@pytest.mark.asyncio
+async def test_okx_futures_adapter_rejects_stale_source_timestamps():
+    stale = str(int(datetime.now(UTC).timestamp() * 1000) - 180_000)
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json={
+        "code": "0", "data": [{"instId": "BTC-USDT-SWAP", "markPx": "100", "ts": stale}],
+    }))
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(FuturesMarketDataError, match="invalid linear futures"):
+            await OKXLinearFuturesAdapter(client).fetch_overview("BTCUSDT")

@@ -127,6 +127,8 @@ class LiquidationCollector:
     """Bounded in-memory collector for exchange public liquidation snapshots."""
 
     def __init__(self, provider: str, symbol: str, max_events: int = 2000):
+        if max_events < 1:
+            raise ValueError("max_events must be at least 1")
         self.provider = provider
         self.symbol = str(Symbol(symbol))
         self.events: deque[LiquidationEvent] = deque(maxlen=max_events)
@@ -138,10 +140,15 @@ class LiquidationCollector:
         self.persistence_error: str | None = None
 
     def start(self) -> None:
+        if self.provider != "bybit_linear_futures":
+            raise RuntimeError("Unsupported liquidation stream provider")
+
         if self._task is None or self._task.done():
             self.state = "connecting"
-            self._task = asyncio.create_task(self._run(), name=f"liquidations-{self.provider}-{self.symbol}")
-
+            self._task = asyncio.create_task(
+                self._run(),
+                name=f"liquidations-{self.provider}-{self.symbol}",
+            )
     async def stop(self) -> None:
         task = self._task
         self._task = None
@@ -173,7 +180,7 @@ class LiquidationCollector:
             persisted = await save_liquidation_event(event)
             self.persistence_state = "disabled" if persisted is None else "available"
             self.persistence_error = None
-        except Exception as exc:  # noqa: BLE001 - keep public stream alive during DB outages
+        except Exception as exc:  # noqa: BLE001 - preserve in-memory events when database persistence is unavailable
             self.persistence_state = "unavailable"
             self.persistence_error = type(exc).__name__
 
@@ -195,20 +202,22 @@ class LiquidationCollector:
         }
 
     async def _run(self) -> None:
+        if self.provider != "bybit_linear_futures":
+            self.state = "stopped"
+            self.last_error = "Unsupported liquidation stream provider"
+            return
+
         while True:
             try:
-                if self.provider == "binance_usdm_futures":
-                    await self._run_binance()
-                else:
-                    await self._run_bybit()
+                await self._run_bybit()
                 self.last_error = "Connection closed by exchange"
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # noqa: BLE001 - reconnect on any transport or payload failure
+            except Exception as exc:  # noqa: BLE001 - keep the WebSocket collector reconnecting after transport or runtime failures
                 self.last_error = type(exc).__name__
+
             self.state = "reconnecting"
             await asyncio.sleep(2)
-
     async def _run_binance(self) -> None:
         url = f"wss://fstream.binance.com/ws/{self.symbol.lower()}@forceOrder"
         async with connect(url, ping_interval=20, ping_timeout=20, open_timeout=10) as socket:

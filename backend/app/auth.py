@@ -8,6 +8,7 @@ from collections import defaultdict, deque
 
 from fastapi import HTTPException, Request
 
+from app.session_revocation import is_persistently_revoked, persist_revocation
 from app.settings import settings
 
 SESSION_COOKIE = "ca_session"
@@ -31,7 +32,7 @@ def _sign(payload: str) -> str:
     return f"{payload}.{_b64(mac)}"
 
 
-def _verify(token: str) -> dict | None:
+def _verify(token: str, *, check_revocation: bool = True) -> dict | None:
     if not token or len(token) > 4096:
         return None
     try:
@@ -51,7 +52,9 @@ def _verify(token: str) -> dict | None:
             return None
         if data.get("sub") != settings.admin_username or not isinstance(session_id, str) or not session_id:
             return None
-        if session_id in _revoked_sessions:
+        if check_revocation and (
+            session_id in _revoked_sessions or is_persistently_revoked(session_id)
+        ):
             return None
         return data
     except (ValueError, TypeError, json.JSONDecodeError):
@@ -89,6 +92,32 @@ def current_user(request: Request) -> str:
     return session["sub"]
 
 
+def market_data_access(request: Request) -> str:
+    """Allow the admin session or a dedicated read-only Atlas token."""
+    authorization = request.headers.get("Authorization", "")
+
+    if authorization:
+        scheme, separator, credential = authorization.partition(" ")
+
+        if (
+            scheme.lower() != "bearer"
+            or not separator
+            or not credential
+            or not settings.atlas_readonly_token
+        ):
+            raise HTTPException(status_code=401, detail="Not authenticated")
+
+        if not hmac.compare_digest(
+            credential,
+            settings.atlas_readonly_token,
+        ):
+            raise HTTPException(status_code=401, detail="Not authenticated")
+
+        return "atlas_readonly"
+
+    return current_user(request)
+
+
 def csrf_check(request: Request) -> None:
     cookie = request.cookies.get(CSRF_COOKIE, "")
     header = request.headers.get("X-CSRF-Token", "")
@@ -96,7 +125,13 @@ def csrf_check(request: Request) -> None:
         raise HTTPException(status_code=403, detail="CSRF validation failed")
 
 
-def revoke_session(token: str) -> None:
-    session = _verify(token)
-    if session and session.get("sid"):
-        _revoked_sessions.add(session["sid"])
+def revoke_session(token: str) -> bool:
+    """Revoke only after the durable store confirms the write."""
+    # Skip existing revocation checks so a failed write can be retried with the same cookie.
+    session = _verify(token, check_revocation=False)
+    if not session or not session.get("sid"):
+        return False
+    if not persist_revocation(session["sid"], session["iat"]):
+        return False
+    _revoked_sessions.add(session["sid"])
+    return True

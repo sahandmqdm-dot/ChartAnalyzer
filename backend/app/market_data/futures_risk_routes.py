@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from app.auth import current_user
+from app.auth import current_user, market_data_access
 from app.market_data.cache import AsyncTTLCache
 from app.market_data.futures import FuturesMarketDataError
 from app.market_data.futures_risk import (
@@ -18,7 +18,7 @@ _tier_cache: AsyncTTLCache = AsyncTTLCache(ttl_seconds=300, max_entries=256)
 @router.get("/risk-tiers")
 async def risk_tiers(request: Request, symbol: str = Query(min_length=2, max_length=30)):
     """Return public exchange risk tiers when the configured venue exposes them."""
-    current_user(request)
+    market_data_access(request)
     try:
         normalized = str(Symbol(symbol))
     except ValueError as exc:
@@ -29,9 +29,8 @@ async def risk_tiers(request: Request, symbol: str = Query(min_length=2, max_len
         raise HTTPException(
             status_code=501,
             detail=(
-                "Automatic public risk-tier lookup is unavailable for this venue. "
-                "Binance leverage brackets require a signed account API request; "
-                "supply verified brackets from the account's Binance API response."
+                "Automatic public risk-tier lookup is not supported "
+                "by the configured futures provider."
             ),
         )
 

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
 from app.settings import settings
@@ -25,6 +27,19 @@ def get_session_factory() -> async_sessionmaker | None:
         _engine = create_async_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=5)
         _session_factory = async_sessionmaker(_engine, expire_on_commit=False)
     return _session_factory
+
+
+async def check_database_connection() -> bool:
+    """Return True only after a real database round-trip succeeds."""
+    factory = get_session_factory()
+    if factory is None or _engine is None:
+        return False
+    try:
+        async with _engine.connect() as connection:
+            await connection.execute(text("SELECT 1"))
+        return True
+    except SQLAlchemyError:
+        return False
 
 
 async def close_database() -> None:

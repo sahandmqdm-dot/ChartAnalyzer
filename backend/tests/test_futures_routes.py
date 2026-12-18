@@ -69,3 +69,58 @@ def test_futures_overview_rejects_invalid_symbol(monkeypatch):
     finally:
         app.dependency_overrides.clear()
     assert response.status_code == 422
+
+def test_futures_overview_accepts_atlas_readonly_token(monkeypatch):
+    token = "atlas-test-token-" + ("x" * 48)
+    monkeypatch.setattr(settings, "atlas_readonly_token", token)
+    app.dependency_overrides[get_futures_provider] = FakeFuturesProvider
+
+    try:
+        response = TestClient(app).get(
+            "/api/v1/derivatives/overview",
+            params={"symbol": "BTCUSDT"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    finally:
+        app.dependency_overrides.pop(get_futures_provider, None)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["symbol"] == "BTCUSDT"
+
+
+def test_futures_overview_rejects_invalid_atlas_token(monkeypatch):
+    token = "atlas-test-token-" + ("x" * 48)
+    monkeypatch.setattr(settings, "atlas_readonly_token", token)
+    app.dependency_overrides[get_futures_provider] = FakeFuturesProvider
+
+    try:
+        response = TestClient(app).get(
+            "/api/v1/derivatives/overview",
+            params={"symbol": "BTCUSDT"},
+            headers={"Authorization": "Bearer invalid-token"},
+        )
+    finally:
+        app.dependency_overrides.pop(get_futures_provider, None)
+
+    assert response.status_code == 401
+
+
+def test_invalid_atlas_token_cannot_fallback_to_admin_cookie(monkeypatch):
+    token = "atlas-test-token-" + ("x" * 48)
+    monkeypatch.setattr(settings, "atlas_readonly_token", token)
+    monkeypatch.setattr(settings, "admin_username", "admin")
+    app.dependency_overrides[get_futures_provider] = FakeFuturesProvider
+
+    client = TestClient(app)
+    client.cookies.set("ca_session", _session_token("admin"))
+
+    try:
+        response = client.get(
+            "/api/v1/derivatives/overview",
+            params={"symbol": "BTCUSDT"},
+            headers={"Authorization": "Bearer invalid-token"},
+        )
+    finally:
+        app.dependency_overrides.pop(get_futures_provider, None)
+
+    assert response.status_code == 401

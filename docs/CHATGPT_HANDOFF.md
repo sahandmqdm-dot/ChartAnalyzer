@@ -82,3 +82,15 @@ Work through these in order, checking existing code and tests before implementat
 ## Ready-to-use instruction for the next ChatGPT
 
 You are continuing the ChartAnalyzer engineering project. First read this file and the README, architecture, and security baseline documents in the repository. Inspect the latest GitHub Actions status and current branch before editing. Continue only on `chartanalyzer-next-foundation`; do not touch `main`, merge, deploy, or add live trading. The project currently has a FastAPI/auth foundation and a provider-neutral market-data layer with Binance Spot Klines, canonical Candle/Symbol/Timeframe models, explicit open/closed candle metadata, a process-local TTL/LRU cache, and bounded retry/backoff. Verify CI after the latest retry import fix (`4b61e7c`). Verify CI, then continue with bounded historical pagination and explicit open-candle handling at API/backtest boundaries. Make small commits, update architecture docs, and report exact commit hashes and CI links. Do not claim production readiness.
+
+
+## Current engineering status — 2026-12-14
+
+- Active local branch observed: feature/windows-native-runtime; the historical chartanalyzer-next-foundation branch name above is not the current local branch.
+- Current Spot registry supports Nobitex, Bybit, and the read-only Atlas Gateway; default is Nobitex.
+- Current futures registry supports Bybit Linear and OKX Linear; default is OKX.
+- The APEX snapshot integration is a separate read-only path and rejects Binance provider identities.
+- Liquidation stream collection is Bybit-only. The API heatmap filter resolves all to Bybit and accepts bybit_linear_futures.
+- Legacy Binance adapter implementations and unit tests remain in the repository for historical compatibility, but they are not registered as selectable Spot/Futures providers and are not used by the active liquidation route. Do not re-enable them without explicit owner approval.
+- The frontend heatmap selector must expose Bybit only; do not advertise Binance or all exchanges when the server maps that value to one source.
+- No live trading, order submission, deployment, merge, commit, or push is authorized by this status note.

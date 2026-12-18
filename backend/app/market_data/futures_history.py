@@ -182,3 +182,57 @@ class BybitLinearFuturesHistoryAdapter(_HistoryAdapter):
             )
         except (KeyError, ValueError, TypeError, ArithmeticError, OverflowError, ZeroDivisionError) as exc:
             raise FuturesMarketDataError("Bybit returned invalid derivatives history") from exc
+
+
+class OKXLinearFuturesHistoryAdapter(_HistoryAdapter):
+    """Public OKX V5 history for linear USDT swaps."""
+
+    name = "okx_linear_futures"
+    _period_map: ClassVar[dict[str, str]] = {
+        "5m": "5m", "15m": "15m", "30m": "30m",
+        "1h": "1H", "4h": "4H", "1d": "1D",
+    }
+
+    async def _okx_rows(self, url: str, params: dict[str, str]) -> list[Any]:
+        payload = await self._get_json(url, params)
+        if not isinstance(payload, dict) or payload.get("code") != "0":
+            raise FuturesMarketDataError("OKX returned an unsuccessful derivatives history response")
+        rows = payload.get("data")
+        if not isinstance(rows, list):
+            raise FuturesMarketDataError("OKX returned an unexpected derivatives history payload")
+        return rows
+
+    async def fetch_history(self, symbol: str, period: str, limit: int) -> FuturesHistory:
+        normalized = str(Symbol(symbol))
+        if not normalized.endswith("USDT") or len(normalized) <= 4:
+            raise ValueError("OKX linear history supports USDT-settled symbols only")
+        if period not in self._period_map:
+            raise ValueError("unsupported history period")
+        base = normalized[:-4]
+        inst_id = f"{base}-USDT-SWAP"
+        okx_period = self._period_map[period]
+        funding, interest, ratio = await asyncio.gather(
+            self._okx_rows("https://www.okx.com/api/v5/public/funding-rate-history",
+                           {"instId": inst_id, "limit": str(min(limit, 100))}),
+            self._okx_rows("https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history",
+                           {"instId": inst_id, "period": okx_period, "limit": str(min(limit, 100))}),
+            self._okx_rows("https://www.okx.com/api/v5/rubik/stat/contracts/long-short-account-ratio",
+                           {"ccy": base, "period": okx_period, "limit": str(min(limit, 100))}),
+        )
+        try:
+            if not funding or not interest or not ratio:
+                raise ValueError("OKX returned an empty derivatives history series")
+            return FuturesHistory(
+                provider=self.name, market_type="linear_perpetual", symbol=normalized,
+                period=period,
+                funding_rate=[FuturesSeriesPoint(timestamp=_timestamp(row["fundingTime"]),
+                    value=_decimal(row.get("realizedRate", row["fundingRate"]))) for row in funding[:limit]],
+                open_interest=[FuturesSeriesPoint(timestamp=_timestamp(row[0]),
+                    value=_decimal(row[1]), secondary_value=_decimal(row[3]) if len(row) > 3 else None)
+                    for row in interest[:limit]],
+                long_short_ratio=[FuturesSeriesPoint(timestamp=_timestamp(row[0]),
+                    value=_decimal(row[1])) for row in ratio[:limit]],
+                observed_at=datetime.now(UTC),
+            )
+        except (KeyError, IndexError, ValueError, TypeError, ArithmeticError, OverflowError) as exc:
+            raise FuturesMarketDataError("OKX returned invalid derivatives history") from exc

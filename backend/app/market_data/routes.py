@@ -2,7 +2,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from app.auth import current_user
+from app.auth import market_data_access
 from app.market_data.cache import AsyncTTLCache
 from app.market_data.candle import Candle
 from app.market_data.provider import MarketDataProvider, MarketDataProviderError
@@ -25,7 +25,7 @@ async def candles(
     end_time: datetime | None = None,
     adapter: MarketDataProvider = Depends(get_market_data_provider),  # noqa: B008
 ):
-    current_user(request)
+    market_data_access(request)
     try:
         normalized_symbol = str(Symbol(symbol))
         normalized_interval = Timeframe(interval).value
@@ -80,7 +80,7 @@ async def candle_history(
     closed_only: bool = Query(default=False),
     adapter: MarketDataProvider = Depends(get_market_data_provider),  # noqa: B008
 ):
-    current_user(request)
+    market_data_access(request)
     try:
         normalized_symbol = str(Symbol(symbol))
         normalized_interval = Timeframe(interval).value

@@ -3,11 +3,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from app.auth import current_user
 from app.market_data.cache import AsyncTTLCache
 from app.market_data.futures import FuturesMarketDataError
-from app.market_data.futures_history import (
-    BinanceUsdmFuturesHistoryAdapter,
-    BybitLinearFuturesHistoryAdapter,
-)
-from app.market_data.futures_routes import get_futures_provider
+from app.market_data.futures_registry import get_futures_history_provider
 from app.market_data.symbol import Symbol
 
 router = APIRouter(prefix="/api/v1/derivatives", tags=["derivatives"])
@@ -34,13 +30,13 @@ async def futures_history(
             detail=f"Unsupported period. Choose one of: {', '.join(sorted(_PERIODS))}",
         )
 
-    configured = get_futures_provider()
-    if configured.name == "binance_usdm_futures":
-        adapter = BinanceUsdmFuturesHistoryAdapter()
-    elif configured.name == "bybit_linear_futures":
-        adapter = BybitLinearFuturesHistoryAdapter()
-    else:
-        raise HTTPException(status_code=503, detail="No historical futures provider configured")
+    try:
+        adapter = get_futures_history_provider()
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="No historical futures provider configured",
+        ) from exc
 
     cache_key = f"{adapter.name}|{normalized}|{period}|{limit}"
 

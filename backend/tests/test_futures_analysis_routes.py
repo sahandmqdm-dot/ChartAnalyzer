@@ -17,7 +17,7 @@ class FakeHistoryAdapter:
             for hour, value in [(10, "100"), (11, "110")]
         ]
         return FuturesHistory(
-            provider="binance_usdm_futures",
+            provider="bybit_linear_futures",
             market_type="linear_perpetual",
             symbol=symbol,
             period=period,
@@ -32,14 +32,10 @@ class FakeHistoryAdapter:
         )
 
 
-class FakeFuturesProvider:
-    name = "binance_usdm_futures"
-
-
 class FakeMarkPriceAdapter:
     async def fetch_mark_price_history(self, symbol: str, period: str, limit: int):
         return MarkPriceHistory(
-            provider="binance_usdm_futures", market_type="linear_perpetual",
+            provider="bybit_linear_futures", market_type="linear_perpetual",
             symbol=symbol, period=period,
             candles=[
                 MarkPriceCandle(
@@ -65,12 +61,15 @@ def test_futures_analysis_returns_descriptive_context(monkeypatch):
     from app.market_data import futures_analysis_routes
 
     monkeypatch.setattr(settings, "admin_username", "admin")
-    monkeypatch.setattr(futures_analysis_routes, "get_futures_provider", FakeFuturesProvider)
     monkeypatch.setattr(
-        futures_analysis_routes, "BinanceUsdmFuturesHistoryAdapter", FakeHistoryAdapter
+        futures_analysis_routes,
+        "get_futures_history_provider",
+        FakeHistoryAdapter,
     )
     monkeypatch.setattr(
-        futures_analysis_routes, "BinanceUsdmMarkPriceAdapter", FakeMarkPriceAdapter
+        futures_analysis_routes,
+        "get_mark_price_provider",
+        FakeMarkPriceAdapter,
     )
     client = TestClient(app)
     client.cookies.set("ca_session", _session_token("admin"))
@@ -86,3 +85,41 @@ def test_futures_analysis_returns_descriptive_context(monkeypatch):
     assert Decimal(body["price_change_pct"]) == Decimal(5)
     assert Decimal(body["open_interest_change_pct"]) == Decimal(10)
     assert any("Mark Price" in caveat for caveat in body["caveats"])
+
+def test_futures_analysis_accepts_atlas_readonly_token(monkeypatch):
+    from app.market_data import futures_analysis_routes
+
+    token = "atlas-test-token-" + ("x" * 48)
+    monkeypatch.setattr(settings, "atlas_readonly_token", token)
+    monkeypatch.setattr(
+        futures_analysis_routes,
+        "get_futures_history_provider",
+        FakeHistoryAdapter,
+    )
+    monkeypatch.setattr(
+        futures_analysis_routes,
+        "get_mark_price_provider",
+        FakeMarkPriceAdapter,
+    )
+
+    response = TestClient(app).get(
+        "/api/v1/derivatives/analysis",
+        params={"symbol": "BTCUSDT", "period": "1h"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["symbol"] == "BTCUSDT"
+
+
+def test_futures_analysis_rejects_invalid_atlas_token(monkeypatch):
+    token = "atlas-test-token-" + ("x" * 48)
+    monkeypatch.setattr(settings, "atlas_readonly_token", token)
+
+    response = TestClient(app).get(
+        "/api/v1/derivatives/analysis",
+        params={"symbol": "BTCUSDT"},
+        headers={"Authorization": "Bearer invalid-token"},
+    )
+
+    assert response.status_code == 401

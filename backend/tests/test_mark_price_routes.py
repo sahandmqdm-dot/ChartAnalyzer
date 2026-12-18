@@ -10,12 +10,8 @@ from app.market_data.mark_price import MarkPriceCandle, MarkPriceHistory
 from app.settings import settings
 
 
-class FakeConfiguredProvider:
-    name = "binance_usdm_futures"
-
-
 class FakeMarkPriceAdapter:
-    name = "binance_usdm_futures"
+    name = "bybit_linear_futures"
 
     async def fetch_mark_price_history(self, symbol, period, limit):
         return MarkPriceHistory(
@@ -45,8 +41,11 @@ def test_mark_price_history_requires_authentication():
 
 def test_mark_price_history_returns_normalized_data(monkeypatch):
     monkeypatch.setattr(settings, "admin_username", "admin")
-    monkeypatch.setattr(mark_price_routes, "get_futures_provider", FakeConfiguredProvider)
-    monkeypatch.setattr(mark_price_routes, "BinanceUsdmMarkPriceAdapter", FakeMarkPriceAdapter)
+    monkeypatch.setattr(
+        mark_price_routes,
+        "get_mark_price_provider",
+        FakeMarkPriceAdapter,
+    )
     client = TestClient(app)
     client.cookies.set("ca_session", _session_token("admin"))
     response = client.get(
@@ -55,14 +54,13 @@ def test_mark_price_history_returns_normalized_data(monkeypatch):
     )
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["provider"] == "binance_usdm_futures"
+    assert body["provider"] == "bybit_linear_futures"
     assert body["candles"][0]["open"] == "100"
     assert body["candles"][0]["close"] == "103"
 
 
 def test_mark_price_history_rejects_invalid_period(monkeypatch):
     monkeypatch.setattr(settings, "admin_username", "admin")
-    monkeypatch.setattr(mark_price_routes, "get_futures_provider", FakeConfiguredProvider)
     client = TestClient(app)
     client.cookies.set("ca_session", _session_token("admin"))
     response = client.get(

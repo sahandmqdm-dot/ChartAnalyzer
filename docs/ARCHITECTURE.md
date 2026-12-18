@@ -23,8 +23,7 @@ Fixed-interval missing timestamps can be detected without auto-filling synthetic
 
 ## Market data provider boundary
 - `BinanceSpotAdapter` and `BybitSpotAdapter` implement public Spot Kline providers with bounded limits, exchange-specific interval validation, time-aware optional start/end filters, Decimal conversion, UTC timestamps, normalized provider errors, and open/closed candle classification. Bybit returns reverse-ordered rows; its adapter sorts them chronologically and derives candle close time from the selected interval.
-- Both adapters implement bounded historical pagination. Binance advances forward using the previous candle close time plus one millisecond; Bybit pages backward from the requested end because its Kline API returns the newest rows first. Both reject pagination that does not make progress and return ascending, validated candle series.
-- Binance requests use bounded retries for transport failures, HTTP 429, and selected transient 5xx responses. `Retry-After` is honored when numeric; otherwise capped exponential backoff is used. Client errors are not retried, and retry sleep is injectable for deterministic tests.
+- Provider-specific historical pagination is bounded and rejects non-advancing cursors, duplicate rows, and invalid candle sequences. Bybit pages backward from the requested end because its Kline API returns newest rows first.
 - `GET /api/v1/market-data/candles` and `GET /api/v1/market-data/candles/history` require the local authenticated session and provide sanitized provider errors. The history endpoint requires timezone-aware start/end bounds and caps page size at 1000 and total candles at 10000.
 - The provider is tested using HTTP mock transport; CI must not depend on live exchange availability.
 - Provider selection is centralized in `market_data.registry`; Binance Spot and Bybit Spot are supported. The setting defaults to `binance_spot`, and invalid provider names fail configuration validation. Bybit Spot does not support the 3-day or 8-hour intervals.
@@ -34,7 +33,7 @@ Fixed-interval missing timestamps can be detected without auto-filling synthetic
 The candles API uses a process-local asynchronous TTL/LRU cache with a 15-second lifetime and a 512-key bound. Cache keys include provider, normalized symbol, interval, limit, and optional time bounds. Concurrent misses are coalesced with single-flight loading. The cache is intentionally non-durable and per-process; shared Redis caching remains future work.
 
 ## Remaining market data work
-Bounded historical pagination is implemented in both exchange adapters; persistent storage and live streaming are not implemented yet. Candle completion is exposed as metadata; downstream backtests must explicitly exclude open candles. Retry/backoff is implemented but still needs operational tuning against exchange behavior.
+Bounded historical pagination is implemented where supported by the selected provider; persistent general OHLCV storage remains future work. Candle completion is exposed as metadata; downstream backtests must explicitly exclude open candles.
 
 
 ### Closed-candle consumption
@@ -49,10 +48,10 @@ The process-local market-data cache coalesces concurrent misses for the same key
 
 ## Derivatives market-data boundary
 - The derivatives overview and history APIs are read-only and require the existing authenticated session. No exchange API credentials or trading permissions are used.
-- `BinanceUsdmFuturesHistoryAdapter` normalizes USDⓈ-M funding history, open-interest statistics, and global long/short account ratio. `BybitLinearFuturesHistoryAdapter` normalizes the equivalent V5 linear endpoints. Both return Decimal values and UTC timestamps in chronological order.
+- BybitLinearFuturesHistoryAdapter and OKXLinearFuturesHistoryAdapter normalize funding history, open-interest statistics, and provider-specific long/short context into Decimal values and UTC timestamps in chronological order.
 - `GET /api/v1/derivatives/history` accepts a normalized symbol, one common interval, and a bounded record count. A process-local 60-second TTL/LRU cache coalesces repeated requests. The three upstream series are requested concurrently; provider errors are sanitized into HTTP 502 responses.
-- Source semantics are not identical: Binance long/short ratio is the global account ratio; Bybit ratio is calculated as buyRatio divided by sellRatio. The secondary ratio field preserves the provider's long/buy share where available. Open-interest units and notional fields remain exchange-defined and should not be compared across contracts without contract metadata.
-- Exchange retention differs. Binance open-interest history exposes only the latest month and its global long/short account ratio the latest 30 days. This endpoint does not yet paginate beyond the bounded recent window or persist series to a database.
+- Source semantics are not identical: Bybit ratio is calculated as buyRatio divided by sellRatio. The secondary ratio field preserves the provider's long/buy share where available. Open-interest units and notional fields remain exchange-defined.
+- Exchange retention differs by venue. Derivatives history remains bounded to the upstream recent window and is not yet persisted to a database.
 - The frontend plots the three normalized series separately. These are descriptive market-context indicators, not standalone trading signals. Liquidation analytics and futures-aware backtesting (including funding, leverage, margin, and liquidation mechanics) are not implemented.
 
 
@@ -65,7 +64,7 @@ The process-local market-data cache coalesces concurrent misses for the same key
 
 
 ## Futures mark-price history
-- `GET /api/v1/derivatives/mark-price-history` returns bounded linear-perpetual mark-price OHLC candles from Binance USDⓈ-M (`/fapi/v1/markPriceKlines`) or Bybit V5 (`/v5/market/mark-price-kline`). It is authenticated and read-only.
+- GET /api/v1/derivatives/mark-price-history returns bounded linear-perpetual mark-price OHLC candles from the configured Bybit V5 or OKX V5 provider. It is authenticated and read-only.
 - The adapters normalize exchange tuples into UTC timestamps, Decimal OHLC values, deterministic chronological order, and an explicit candle-closed flag. The API accepts `5m`, `15m`, `30m`, `1h`, `4h`, and `1d`, with a maximum of 200 rows and a 30-second process-local cache.
 - Mark-price candles contain no meaningful traded volume in these endpoints; the domain intentionally models only OHLC and timestamps rather than inventing volume.
 - The futures intelligence analyzer now uses Mark Price candles for its price/OI interpretation. This endpoint alone does not estimate liquidation prices or identify liquidation clusters.
@@ -74,15 +73,15 @@ The process-local market-data cache coalesces concurrent misses for the same key
 ## Isolated futures risk estimate
 - `POST /api/v1/derivatives/risk-estimate` accepts a linear contract side, entry price, base-asset quantity, leverage, optional extra isolated margin, estimated close-fee rate, and an explicit ordered risk-tier table. It solves the liquidation-price equation against each tier and selects the tier containing the resulting liquidation notional.
 - Tier records carry notional floor/cap, maintenance-margin rate, cumulative maintenance deduction, and optional maximum leverage. Finite final caps are preserved; notionals outside the supplied table are rejected rather than extrapolated.
-- `GET /api/v1/derivatives/risk-tiers?symbol=BTCUSDT` retrieves public Bybit V5 linear risk-limit tiers and caches them for five minutes. Binance `/fapi/v1/leverageBracket` is a signed USER_DATA endpoint, so this unauthenticated market-data service deliberately does not claim to fetch Binance account-specific brackets. Verified Binance tiers can be supplied to the calculator by the caller.
+- GET /api/v1/derivatives/risk-tiers retrieves public Bybit V5 linear risk-limit tiers. OKX automatic tier-to-notional conversion remains disabled and fails closed rather than returning an estimate from unverified thresholds.
 - The calculator is strictly isolated-margin and estimate-only. It does not model cross/portfolio margin, multi-position collateral, funding cashflows, open orders, ADL, or the full exchange liquidation engine. The result is not a guaranteed liquidation trigger price.
 
 
 ## Live liquidation event collector
-- The authenticated on-demand stream controls connect to Binance USDⓈ-M `{symbol}@forceOrder` or Bybit V5 linear `allLiquidation.{symbol}`. Exchange payloads are normalized into a common event with exchange, symbol, event time, liquidated side, order side, quantity, price, quote notional, and price basis.
-- Binance force-order `SELL` closes a long and `BUY` closes a short; its average execution price and last filled quantity are preferred over the order's limit price/original quantity. Bybit documents `Buy` as a liquidated long and `Sell` as a liquidated short; its reported price is bankruptcy price, not average execution price.
+- The authenticated on-demand stream connects only to Bybit V5 linear allLiquidation symbol. Payloads are normalized into a common event with source, symbol, event time, liquidated side, order side, quantity, price, quote notional, and price basis.
+- Bybit documents Buy as a liquidated long and Sell as a liquidated short; its reported price is bankruptcy price, not average execution price.
 - The collector is on-demand, reconnects after transport failures, deduplicates event IDs, and retains at most 2,000 events per symbol in process memory. The frontend polls the authenticated snapshot endpoint while the stream is active. Shutdown cancels active collectors.
-- The exchange streams are snapshots, not a complete historical liquidation tape: Binance emits at most the latest liquidation order per symbol per 1-second interval; Bybit pushes updates at 500ms. The collector cannot recover events missed while disconnected, and its memory buffer is cleared on process restart or explicit stop. PostgreSQL persistence stores events received while connected, but there is no exchange historical backfill.
+- The Bybit exchange stream is a snapshot feed, not a complete historical liquidation tape; it pushes updates at 500ms. Missed events are not backfilled.
 - The UI includes the isolated liquidation estimator and a live liquidation tape. No trading permissions or order endpoints are involved.
 
 
@@ -101,8 +100,13 @@ The process-local market-data cache coalesces concurrent misses for the same key
 
 
 ## Market structure intelligence
-- `GET /api/v1/derivatives/market-structure` analyzes authenticated, read-only linear-perpetual Mark Price OHLC candles from the configured Binance USDⓈ-M or Bybit Linear provider.
+- GET /api/v1/derivatives/market-structure analyzes authenticated, read-only linear-perpetual Mark Price OHLC candles from the configured Bybit Linear or OKX provider.
 - The deterministic first release detects confirmed swing highs/lows using a symmetric pivot window, describes a simple HH/HL or LH/LL trend state, identifies close-through BOS/CHoCH events, wick-through-and-reject liquidity sweeps, and three-candle Fair Value Gaps. Only closed candles are used.
 - Pivots are confirmed only after the configured number of candles on the right side have closed. The latest pivot is therefore delayed by design; this avoids treating an unconfirmed local extreme as a confirmed swing.
 - FVGs are detected geometric gaps, not proof of institutional orders; this release does not yet mark mitigation or invalidation. Equal highs/lows, order blocks, multi-timeframe confluence, and volume-profile context are not included.
 - The rules are descriptive conventions, not a standardized SMC definition, predictive model, or trade recommendation. The endpoint is cached for 30 seconds and returns bounded lists; it does not persist derived signals or place orders.
+
+
+## Current provider policy — 2026-12-14
+
+The active Spot registry supports Nobitex, Bybit, and the read-only Atlas Gateway; the default is Nobitex. The active linear-futures registry supports Bybit Linear and OKX Linear; the default is OKX. The authenticated liquidation collector is Bybit-only. Binance adapters remain as legacy, directly testable implementations in the repository but are not registered or reachable through active provider selection routes. Do not add Binance back to any registry or UI selector without explicit owner approval. The APEX shared-snapshot integration rejects Binance provider identities.

@@ -4,7 +4,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from app.auth import current_user
+from app.auth import csrf_check, current_user
 from app.market_data.futures_routes import get_futures_provider
 from app.market_data.liquidation_repository import (
     aggregate_liquidation_events,
@@ -19,17 +19,21 @@ router = APIRouter(prefix="/api/v1/derivatives", tags=["derivatives"])
 
 def _collector_for(symbol: str):
     provider = get_futures_provider()
-    if provider.name not in {"binance_usdm_futures", "bybit_linear_futures"}:
-        raise HTTPException(status_code=503, detail="Liquidation stream is not configured")
+
+    if provider.name != "bybit_linear_futures":
+        raise HTTPException(
+            status_code=503,
+            detail="Liquidation stream is not configured for the active futures provider",
+        )
+
     return get_collector(provider.name, symbol)
-
-
 @router.post("/liquidations/start")
 async def start_liquidation_stream(
     request: Request, symbol: str = Query(min_length=2, max_length=30)
 ):
     """Start a public exchange liquidation stream for one linear perpetual symbol."""
     current_user(request)
+    csrf_check(request)
     try:
         normalized = str(Symbol(symbol))
     except ValueError as exc:
@@ -76,6 +80,7 @@ async def stop_liquidation_stream(
 ):
     """Stop the selected public stream and clear its in-memory event buffer."""
     current_user(request)
+    csrf_check(request)
     try:
         normalized = str(Symbol(symbol))
     except ValueError as exc:
@@ -97,7 +102,7 @@ async def liquidation_heatmap(
     window: Literal["1h", "6h", "24h", "3d", "7d"] = "24h",
     bucket_minutes: Literal[1, 5, 15, 60] = 5,
     price_bins: int = Query(default=24, ge=8, le=60),
-    provider: Literal["all", "binance_usdm_futures", "bybit_linear_futures"] = "all",
+    provider: Literal["all", "bybit_linear_futures"] = "all",
     side: Literal["all", "long", "short"] = "all",
     limit: int = Query(default=20000, ge=100, le=50000),
 ):
@@ -110,7 +115,7 @@ async def liquidation_heatmap(
 
     end_time = datetime.now(UTC)
     start_time = end_time - timedelta(hours=_WINDOW_HOURS[window])
-    provider_filter = None if provider == "all" else provider
+    provider_filter = "bybit_linear_futures" if provider == "all" else provider
     try:
         aggregation = await aggregate_liquidation_events(
             normalized,
@@ -149,7 +154,7 @@ async def liquidation_clusters(
     symbol: str = Query(min_length=2, max_length=30),
     window: Literal["1h", "6h", "24h", "3d", "7d"] = "24h",
     price_bins: int = Query(default=40, ge=8, le=100),
-    provider: Literal["all", "binance_usdm_futures", "bybit_linear_futures"] = "all",
+    provider: Literal["all", "bybit_linear_futures"] = "all",
     side: Literal["all", "long", "short"] = "all",
     min_strength_pct: int = Query(default=35, ge=1, le=100),
     min_events: int = Query(default=2, ge=1, le=1000),
@@ -165,7 +170,7 @@ async def liquidation_clusters(
 
     end_time = datetime.now(UTC)
     start_time = end_time - timedelta(hours=_WINDOW_HOURS[window])
-    provider_filter = None if provider == "all" else provider
+    provider_filter = "bybit_linear_futures" if provider == "all" else provider
     try:
         aggregation = await aggregate_liquidation_price_bands(
             normalized,
@@ -248,17 +253,9 @@ async def liquidation_clusters(
     }
     if include_market_context:
         try:
-            from app.market_data.futures_history import (
-                BinanceUsdmFuturesHistoryAdapter,
-                BybitLinearFuturesHistoryAdapter,
-            )
+            from app.market_data.futures_registry import get_futures_history_provider
 
-            configured = get_futures_provider()
-            history_adapter = (
-                BinanceUsdmFuturesHistoryAdapter()
-                if configured.name == "binance_usdm_futures"
-                else BybitLinearFuturesHistoryAdapter()
-            )
+            history_adapter = get_futures_history_provider()
             history = await history_adapter.fetch_history(normalized, "1h", 2)
             oi_points = history.open_interest
             oi_change = None

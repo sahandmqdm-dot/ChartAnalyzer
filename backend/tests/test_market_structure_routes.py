@@ -10,12 +10,8 @@ from app.market_data.mark_price import MarkPriceCandle, MarkPriceHistory
 from app.settings import settings
 
 
-class FakeProvider:
-    name = "binance_usdm_futures"
-
-
 class FakeAdapter:
-    name = "binance_usdm_futures"
+    name = "bybit_linear_futures"
 
     async def fetch_mark_price_history(self, symbol, period, limit):
         candles = []
@@ -46,8 +42,11 @@ def test_market_structure_route_requires_authentication():
 
 def test_market_structure_route_returns_closed_candle_analysis(monkeypatch):
     monkeypatch.setattr(settings, "admin_username", "admin")
-    monkeypatch.setattr(market_structure_routes, "get_futures_provider", FakeProvider)
-    monkeypatch.setattr(market_structure_routes, "BinanceUsdmMarkPriceAdapter", FakeAdapter)
+    monkeypatch.setattr(
+        market_structure_routes,
+        "get_mark_price_provider",
+        FakeAdapter,
+    )
     client = TestClient(app)
     client.cookies.set("ca_session", _session_token("admin"))
     response = client.get(
@@ -58,12 +57,11 @@ def test_market_structure_route_returns_closed_candle_analysis(monkeypatch):
     body = response.json()
     assert body["symbol"] == "BTCUSDT"
     assert body["closed_candles"] == 30
-    assert body["provider"] == "binance_usdm_futures"
+    assert body["provider"] == "bybit_linear_futures"
 
 
 def test_market_structure_route_rejects_bad_period(monkeypatch):
     monkeypatch.setattr(settings, "admin_username", "admin")
-    monkeypatch.setattr(market_structure_routes, "get_futures_provider", FakeProvider)
     client = TestClient(app)
     client.cookies.set("ca_session", _session_token("admin"))
     response = client.get(

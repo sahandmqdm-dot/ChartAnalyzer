@@ -3,11 +3,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from app.auth import current_user
 from app.market_data.cache import AsyncTTLCache
 from app.market_data.futures import FuturesMarketDataError
-from app.market_data.futures_routes import get_futures_provider
-from app.market_data.mark_price import (
-    BinanceUsdmMarkPriceAdapter,
-    BybitLinearMarkPriceAdapter,
-)
+from app.market_data.futures_registry import get_mark_price_provider
 from app.market_data.symbol import Symbol
 
 router = APIRouter(prefix="/api/v1/derivatives", tags=["derivatives"])
@@ -31,13 +27,13 @@ async def mark_price_history(
     if period not in _PERIODS:
         raise HTTPException(status_code=422, detail="Unsupported mark price period")
 
-    configured = get_futures_provider()
-    if configured.name == "binance_usdm_futures":
-        adapter = BinanceUsdmMarkPriceAdapter()
-    elif configured.name == "bybit_linear_futures":
-        adapter = BybitLinearMarkPriceAdapter()
-    else:
-        raise HTTPException(status_code=503, detail="No mark price provider configured")
+    try:
+        adapter = get_mark_price_provider()
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="No mark price provider configured",
+        ) from exc
 
     cache_key = f"{adapter.name}|{normalized}|{period}|{limit}"
 

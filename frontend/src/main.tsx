@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+﻿import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 
@@ -15,6 +15,27 @@ type Candle = {
   volume: string;
 };
 type CandleResponse = { provider: string; symbol: string; interval: string; count: number; candles: Candle[] };
+type ClockObservation = {
+  source_id: string; protocol: string; offset_ms: number | null;
+  round_trip_ms: number | null; uncertainty_ms: number | null;
+  independence_verified: boolean;
+};
+type ClockAuthorityStatus = {
+  status: string; journal_integrity: string; authority_policy_status: string;
+  authority_policy_reasons: string[]; timestamp_ingestion_allowed: boolean;
+  observations: ClockObservation[]; offset_drift_ms: number | null;
+  windows_sync_age_seconds: number | null;
+  windows_sync_max_age_seconds: number | null;
+  consensus: { status: string; offset_ms?: number | null; uncertainty_ms?: number | null } | null;
+  last_cycle: {
+    failures?: { source_id: string; error: string }[];
+    source_failover?: {
+      status: string; primary_failures: string[];
+      fallback_observed_sources: string[]; fallback_accepted_sources: string[];
+    };
+  } | null;
+  execution_authorized: false; live_trading_enabled: false;
+};
 
 type EquityPoint = { timestamp: string; equity: string; drawdown_pct: string };
 type FuturesOverview = {
@@ -179,6 +200,10 @@ function localDateTimeValue(date: Date): string {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
+function formatClockValue(value: number | null | undefined): string {
+  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(3) : 'N/A';
+}
+
 function cookieValue(name: string): string {
   const prefix = `${name}=`;
   const item = document.cookie.split('; ').find((part) => part.startsWith(prefix));
@@ -197,6 +222,8 @@ function App() {
   const [data, setData] = useState<CandleResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [health, setHealth] = useState<'checking' | 'online' | 'offline'>('checking');
+  const [clockAuthority, setClockAuthority] = useState<ClockAuthorityStatus | null>(null);
+  const [clockAuthorityError, setClockAuthorityError] = useState('');
   const [error, setError] = useState('');
   const [backtestStart, setBacktestStart] = useState(() => localDateTimeValue(new Date(Date.now() - 30 * 86400000)));
   const [backtestEnd, setBacktestEnd] = useState(() => localDateTimeValue(new Date()));
@@ -238,7 +265,7 @@ function App() {
   const [liquidationSnapshot, setLiquidationSnapshot] = useState<LiquidationSnapshot | null>(null);
   const [heatmapWindow, setHeatmapWindow] = useState('24h');
   const [heatmapBucket, setHeatmapBucket] = useState('15');
-  const [heatmapProvider, setHeatmapProvider] = useState('all');
+  const [heatmapProvider, setHeatmapProvider] = useState('bybit_linear_futures');
   const [heatmapSide, setHeatmapSide] = useState('all');
   const [heatmapData, setHeatmapData] = useState<LiquidationHeatmap | null>(null);
   const [heatmapBusy, setHeatmapBusy] = useState(false);
@@ -259,6 +286,25 @@ function App() {
     fetch(`${API_BASE}/api/v1/health`)
       .then((response) => setHealth(response.ok ? 'online' : 'offline'))
       .catch(() => setHealth('offline'));
+    let active = true;
+    const refreshClockAuthority = async () => {
+      try {
+        const response = await fetch(`${API_BASE}/api/v1/system/clock-authority`);
+        const body = await response.json().catch(() => ({})) as ClockAuthorityStatus & { detail?: string };
+        if (!response.ok) throw new Error(body.detail || `Clock Authority unavailable (${response.status})`);
+        if (active) {
+          setClockAuthority(body);
+          setClockAuthorityError('');
+        }
+      } catch (cause) {
+        if (active) {
+          setClockAuthority(null);
+          setClockAuthorityError(cause instanceof Error ? cause.message : 'Clock Authority unavailable');
+        }
+      }
+    };
+    void refreshClockAuthority();
+    const clockTimer = window.setInterval(() => void refreshClockAuthority(), 15000);
     fetch(`${API_BASE}/api/v1/auth/me`, { credentials: 'include' })
       .then(async (response) => {
         if (!response.ok) return;
@@ -268,6 +314,10 @@ function App() {
         setAuthenticated(true);
       })
       .catch(() => undefined);
+    return () => {
+      active = false;
+      window.clearInterval(clockTimer);
+    };
   }, []);
 
   const loadCandles = useCallback(async () => {
@@ -470,6 +520,7 @@ function App() {
       const query = new URLSearchParams({ symbol: symbol.trim() });
       const response = await fetch(API_BASE + '/api/v1/derivatives/liquidations/start?' + query, {
         method: 'POST', credentials: 'include',
+        headers: { 'X-CSRF-Token': csrf || cookieValue('ca_csrf') },
       });
       const body = await response.json().catch(() => ({})) as LiquidationSnapshot & { detail?: string };
       if (!response.ok) throw new Error(body.detail || 'Could not start liquidation stream (' + response.status + ')');
@@ -489,6 +540,7 @@ function App() {
       const query = new URLSearchParams({ symbol: symbol.trim() });
       const response = await fetch(API_BASE + '/api/v1/derivatives/liquidations/stop?' + query, {
         method: 'DELETE', credentials: 'include',
+        headers: { 'X-CSRF-Token': csrf || cookieValue('ca_csrf') },
       });
       const body = await response.json().catch(() => ({})) as LiquidationSnapshot & { detail?: string };
       if (!response.ok) throw new Error(body.detail || 'Could not stop liquidation stream (' + response.status + ')');
@@ -682,7 +734,7 @@ function App() {
                   id: 'concentration-' + cluster.price_from + '-' + Date.now(),
                   createdAt: new Date().toISOString(),
                   kind: 'concentration',
-                  message: 'Observed liquidation notional rose by at least 50% in the ' + cluster.price_from + '–' + cluster.price_to + ' price zone between monitor snapshots.',
+                  message: 'Observed liquidation notional rose by at least 50% in the ' + cluster.price_from + 'â€“' + cluster.price_to + ' price zone between monitor snapshots.',
                 });
               }
             }
@@ -772,7 +824,7 @@ function App() {
           <form onSubmit={login} className="stack">
             <label>Username<input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" required /></label>
             <label>Password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" required /></label>
-            <button disabled={busy}>{busy ? 'Please wait…' : 'Sign in'}</button>
+            <button disabled={busy}>{busy ? 'Please waitâ€¦' : 'Sign in'}</button>
           </form>
           {error && <p className="error" role="alert">{error}</p>}
           <p className="footnote">API status: {health}. This local MVP does not provide trading execution.</p>
@@ -791,33 +843,48 @@ function App() {
       </header>
       <section className="intro">
         <div><p className="eyebrow">MARKET DATA WORKSPACE</p><h1>Explore the market.</h1><p className="muted">Authenticated Spot OHLCV data from your configured exchange provider.</p></div>
-        <span className="pill">Read-only · No trading</span>
+        <span className="pill">Read-only Â· No trading</span>
       </section>
-      <section className="panel">
-        <form className="controls" onSubmit={(event) => { event.preventDefault(); void loadCandles(); }}>
-          <label>Market symbol<input value={symbol} onChange={(event) => setSymbol(event.target.value.toUpperCase())} maxLength={30} required /></label>
-          <label>Timeframe<select value={interval} onChange={(event) => setInterval(event.target.value)}>{['1m','3m','5m','15m','30m','1h','2h','4h','6h','8h','12h','1d','3d','1w','1M'].map((value) => <option key={value}>{value}</option>)}</select></label>
-          <label>Candles<select value={limit} onChange={(event) => setLimit(event.target.value)}>{['50','100','200','300','500','1000'].map((value) => <option key={value}>{value}</option>)}</select></label>
-          <label className="toggle"><input type="checkbox" checked={closedOnly} onChange={(event) => setClosedOnly(event.target.checked)} /> Closed candles only</label>
-          <button disabled={busy}>{busy ? 'Loading…' : 'Load chart'}</button>
-        </form>
+      <section className="panel clock-authority-panel">
+        <div className="section-heading">
+          <div><p className="eyebrow">CENTRAL TIME AUTHORITY</p><h2>Atlas Clock Gate</h2></div>
+          <span className="pill">{clockAuthority?.timestamp_ingestion_allowed ? 'TIMESTAMP GATE PASS' : 'TIMESTAMP GATE BLOCKED'}</span>
+        </div>
+        {clockAuthorityError && <p className="error" role="alert">{clockAuthorityError}</p>}
+        <div className="stats-grid">
+          <div><small>Authority state</small><strong>{clockAuthority?.status || 'UNAVAILABLE'}</strong></div>
+          <div><small>Journal integrity</small><strong>{clockAuthority?.journal_integrity || 'UNKNOWN'}</strong></div>
+          <div><small>Consensus offset (ms)</small><strong>{formatClockValue(clockAuthority?.consensus?.offset_ms)}</strong></div>
+          <div><small>Consensus uncertainty (ms)</small><strong>{formatClockValue(clockAuthority?.consensus?.uncertainty_ms)}</strong></div>
+          <div><small>Offset drift (ms)</small><strong>{formatClockValue(clockAuthority?.offset_drift_ms)}</strong></div>
+          <div><small>Windows sync age (s)</small><strong>{formatClockValue(clockAuthority?.windows_sync_age_seconds)}</strong></div>
+          <div><small>Windows sync limit (s)</small><strong>{formatClockValue(clockAuthority?.windows_sync_max_age_seconds)}</strong></div>
+          <div><small>Measured sources</small><strong>{clockAuthority?.observations?.length ?? 0}</strong></div>
+          <div><small>Source failures</small><strong>{clockAuthority?.last_cycle?.failures?.length ?? 0}</strong></div>
+        </div>
+        <p className="footnote">Policy: {clockAuthority?.authority_policy_status || 'UNAVAILABLE'} · {clockAuthority?.authority_policy_reasons?.join(', ') || 'No policy evidence'}</p>
+        <p className="footnote">Failover: {clockAuthority?.last_cycle?.source_failover?.status || 'NOT REPORTED'} · Fallback sources: {clockAuthority?.last_cycle?.source_failover?.fallback_observed_sources?.join(', ') || 'N/A'}</p>
+        {clockAuthority?.observations?.length ? <div className="table-wrap"><table>
+          <thead><tr><th>Source</th><th>Protocol</th><th>Offset ms</th><th>RTT ms</th><th>Uncertainty ms</th><th>Independence</th></tr></thead>
+          <tbody>{clockAuthority.observations.map((item) => <tr key={item.source_id}>
+            <td>{item.source_id}</td><td>{item.protocol}</td><td>{formatClockValue(item.offset_ms)}</td>
+            <td>{formatClockValue(item.round_trip_ms)}</td><td>{formatClockValue(item.uncertainty_ms)}</td>
+            <td>{item.independence_verified ? 'VERIFIED' : 'UNVERIFIED'}</td>
+          </tr>)}</tbody>
+        </table></div> : <p className="footnote">No source observations available.</p>}
+        {clockAuthority?.last_cycle?.failures?.map((item) => <p className="footnote" key={item.source_id}>{item.source_id}: {item.error}</p>)}
+        <p className="footnote">Timestamp health is not PIT certification, risk approval or execution authorization. Live trading remains disabled.</p>
       </section>
-      {error && <p className="error" role="alert">{error}</p>}
-      <section className="panel chart-panel">
-        <div className="section-heading"><div><p className="eyebrow">PRICE SERIES</p><h2>{data?.symbol || symbol} <span>{data?.interval || interval}</span></h2></div>{data && <div className="meta"><strong>{data.count}</strong><small>candles · {data.provider}</small></div>}</div>
-        {data?.candles.length ? <>
-          <div className="chart-wrap"><svg viewBox="0 0 800 190" role="img" aria-label={`Closing price chart for ${data.symbol}`}><line x1="8" y1="20" x2="792" y2="20" /><line x1="8" y1="95" x2="792" y2="95" /><line x1="8" y1="172" x2="792" y2="172" /><polyline points={points} /></svg></div>
-          <div className="table-wrap"><table><thead><tr><th>Time (UTC)</th><th>Open</th><th>High</th><th>Low</th><th>Close</th><th>Volume</th><th>Status</th></tr></thead><tbody>{[...data.candles].reverse().slice(0, 12).map((candle) => <tr key={candle.timestamp}><td>{new Date(candle.timestamp).toLocaleString('en-US', { timeZone: 'UTC' })}</td><td>{candle.open}</td><td>{candle.high}</td><td>{candle.low}</td><td>{candle.close}</td><td>{candle.volume}</td><td><span className={candle.is_closed ? 'closed' : 'open'}>{candle.is_closed ? 'Closed' : 'Open'}</span></td></tr>)}</tbody></table></div>
-        </> : <div className="empty-state">{busy ? 'Loading market data…' : 'No candles loaded. Select a symbol and timeframe to begin.'}</div>}
-      </section>
+      <div className="dashboard-grid">
+        <div className="dashboard-column dashboard-left">
       <section className="panel">
         <div className="section-heading">
           <div><p className="eyebrow">DERIVATIVES MARKET CONTEXT</p><h2>{symbol} linear perpetual</h2></div>
-          <span className="pill">Read-only · Futures</span>
+          <span className="pill">Read-only Â· Futures</span>
         </div>
         <div className="futures-actions">
           <p className="footnote">Spot candles and futures statistics are separate market feeds. This view does not place orders.</p>
-          <button onClick={() => void loadFuturesOverview()} disabled={futuresBusy || busy}>{futuresBusy ? 'Loading…' : 'Load futures overview'}</button>
+          <button onClick={() => void loadFuturesOverview()} disabled={futuresBusy || busy}>{futuresBusy ? 'Loadingâ€¦' : 'Load futures overview'}</button>
         </div>
         {futuresError && <p className="error" role="alert">{futuresError}</p>}
         {futuresData && <>
@@ -827,85 +894,34 @@ function App() {
             <div><small>Funding rate</small><strong>{(Number(futuresData.funding_rate) * 100).toFixed(4)}%</strong></div>
             <div><small>Open interest</small><strong>{Number(futuresData.open_interest).toLocaleString(undefined, { maximumFractionDigits: 4 })}</strong></div>
             <div><small>OI notional (quote)</small><strong>{Number(futuresData.open_interest_value).toLocaleString(undefined, { maximumFractionDigits: 2 })}</strong></div>
-            <div><small>Next funding</small><strong>{futuresData.next_funding_time ? new Date(futuresData.next_funding_time).toLocaleString() : '—'}</strong></div>
+            <div><small>Next funding</small><strong>{futuresData.next_funding_time ? new Date(futuresData.next_funding_time).toLocaleString() : 'â€”'}</strong></div>
           </div>
-          <p className="footnote">Provider: {futuresData.provider} · {futuresData.market_type} · Snapshot: {new Date(futuresData.observed_at).toLocaleString()}</p>
+          <p className="footnote">Provider: {futuresData.provider} Â· {futuresData.market_type} Â· Snapshot: {new Date(futuresData.observed_at).toLocaleString()}</p>
         </>}
       </section>
-      <section className="panel">
-        <div className="section-heading">
-          <div><p className="eyebrow">FUTURES HISTORY</p><h2>Funding · Open interest · Long/short</h2></div>
-          <span className="pill">Historical · Read-only</span>
-        </div>
-        <div className="controls history-controls">
-          <label>Period<select value={historyPeriod} onChange={(event) => setHistoryPeriod(event.target.value)}>{['5m','15m','30m','1h','4h','1d'].map((value) => <option key={value}>{value}</option>)}</select></label>
-          <label>Records<select value={historyLimit} onChange={(event) => setHistoryLimit(event.target.value)}>{['30','50','100','200'].map((value) => <option key={value}>{value}</option>)}</select></label>
-          <button onClick={() => void loadFuturesHistory()} disabled={historyBusy || busy}>{historyBusy ? 'Loading…' : 'Load futures history'}</button>
-        </div>
-        <p className="footnote">Long/short is a ratio of global accounts where supported. Exchange history windows and record availability differ.</p>
-        {historyError && <p className="error" role="alert">{historyError}</p>}
-        {futuresHistory && <div className="series-grid">
-          <div className="series-card"><small>Funding rate</small><strong>{futuresHistory.funding_rate.length ? (Number(futuresHistory.funding_rate[futuresHistory.funding_rate.length - 1].value) * 100).toFixed(4) + '%' : 'No data'}</strong><svg viewBox="0 0 800 190" role="img" aria-label="Funding rate history"><polyline points={seriesPolyline(futuresHistory.funding_rate)} /></svg><span>{futuresHistory.funding_rate.length} points</span></div>
-          <div className="series-card"><small>Open interest</small><strong>{futuresHistory.open_interest.length ? Number(futuresHistory.open_interest[futuresHistory.open_interest.length - 1].value).toLocaleString(undefined, { maximumFractionDigits: 3 }) : 'No data'}</strong><svg viewBox="0 0 800 190" role="img" aria-label="Open interest history"><polyline points={seriesPolyline(futuresHistory.open_interest)} /></svg><span>{futuresHistory.open_interest.length} points</span></div>
-          <div className="series-card"><small>Long / short account ratio</small><strong>{futuresHistory.long_short_ratio.length ? Number(futuresHistory.long_short_ratio[futuresHistory.long_short_ratio.length - 1].value).toFixed(3) : 'No data'}</strong><svg viewBox="0 0 800 190" role="img" aria-label="Long short ratio history"><polyline points={seriesPolyline(futuresHistory.long_short_ratio)} /></svg><span>{futuresHistory.long_short_ratio.length} points</span></div>
-        </div>}
-        {futuresHistory && <p className="footnote">Source: {futuresHistory.provider} · {futuresHistory.symbol} · {futuresHistory.period} · Updated {new Date(futuresHistory.observed_at).toLocaleString()}</p>}
-      </section>
-      <section className="panel">
-        <div className="section-heading">
-          <div><p className="eyebrow">FUTURES INTELLIGENCE</p><h2>Positioning context analysis</h2></div>
-          <span className="pill">Rule-based · Not a trade signal</span>
-        </div>
-        <div className="controls history-controls">
-          <label>Analysis interval<select value={historyPeriod} onChange={(event) => setHistoryPeriod(event.target.value)}>{['5m','15m','30m','1h','4h','1d'].map((value) => <option key={value}>{value}</option>)}</select></label>
-          <button onClick={() => void loadFuturesAnalysis()} disabled={analysisBusy || busy}>{analysisBusy ? 'Analyzing…' : 'Analyze futures context'}</button>
-        </div>
-        <p className="footnote">Combines futures Mark Price movement with Open Interest, Funding Rate and account ratio. It is descriptive, not predictive.</p>
-        {analysisError && <p className="error" role="alert">{analysisError}</p>}
-        {futuresAnalysis && <>
-          <div className="stats-grid">
-            <div><small>Mark Price change</small><strong>{futuresAnalysis.price_change_pct === null ? '—' : Number(futuresAnalysis.price_change_pct).toFixed(3) + '%'}</strong></div>
-            <div><small>Open interest change</small><strong>{futuresAnalysis.open_interest_change_pct === null ? '—' : Number(futuresAnalysis.open_interest_change_pct).toFixed(3) + '%'}</strong></div>
-            <div><small>Latest funding</small><strong>{futuresAnalysis.latest_funding_rate === null ? '—' : (Number(futuresAnalysis.latest_funding_rate) * 100).toFixed(4) + '%'}</strong></div>
-            <div><small>Long / short ratio</small><strong>{futuresAnalysis.latest_long_short_ratio === null ? '—' : Number(futuresAnalysis.latest_long_short_ratio).toFixed(3)}</strong></div>
-            <div><small>Positioning interpretation</small><strong>{futuresAnalysis.positioning.replace(/_/g, ' ')}</strong></div>
-            <div><small>Squeeze conditions</small><strong>{futuresAnalysis.squeeze_risk.replace(/_/g, ' ')}</strong></div>
-            <div><small>Funding bias</small><strong>{futuresAnalysis.funding_bias.replace(/_/g, ' ')}</strong></div>
-            <div><small>Confidence</small><strong>{futuresAnalysis.confidence}</strong></div>
-          </div>
-          <div className="signal-list">{futuresAnalysis.signals.map((signal) => <article className="signal-item" key={signal.code}>
-            <div><strong>{signal.label}</strong><span>{signal.direction.replace(/_/g, ' ')} · {signal.severity}</span></div>
-            <p>{signal.explanation}</p>
-          </article>)}</div>
-          <div className="caveat-list"><strong>Interpretation limits</strong><ul>{futuresAnalysis.caveats.map((item) => <li key={item}>{item}</li>)}</ul></div>
-          <p className="footnote">Updated {new Date(futuresAnalysis.observed_at).toLocaleString()} · {futuresAnalysis.symbol} · {futuresAnalysis.period}</p>
-        </>}
-      </section>
-
-
       <section className="panel">
         <div className="section-heading">
           <div><p className="eyebrow">MARKET STRUCTURE INTELLIGENCE</p><h2>{symbol} structure map</h2></div>
-          <span className="pill">Closed Mark Price candles · Rule-based</span>
+          <span className="pill">Closed Mark Price candles Â· Rule-based</span>
         </div>
         <div className="controls history-controls">
           <label>Structure timeframe<select value={marketStructurePeriod} onChange={(event) => setMarketStructurePeriod(event.target.value)}>{['5m','15m','30m','1h','4h','1d'].map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>Pivot confirmation window<select value={pivotWindow} onChange={(event) => setPivotWindow(event.target.value)}>{['2','3','4','5','6','8','10'].map((value) => <option key={value}>{value}</option>)}</select></label>
-          <button onClick={() => void loadMarketStructure()} disabled={marketStructureBusy || busy}>{marketStructureBusy ? 'Analyzing…' : 'Analyze structure'}</button>
+          <button onClick={() => void loadMarketStructure()} disabled={marketStructureBusy || busy}>{marketStructureBusy ? 'Analyzingâ€¦' : 'Analyze structure'}</button>
         </div>
         <p className="footnote">Detects confirmed swing highs/lows, close-through BOS/CHoCH, wick-rejection liquidity sweeps and three-candle Fair Value Gaps. Pivots are confirmed with a delay of the selected number of right-side candles.</p>
         {marketStructureError && <p className="error" role="alert">{marketStructureError}</p>}
         {marketStructure && <>
           <div className="stats-grid">
             <div><small>Structure bias</small><strong>{marketStructure.trend.replace(/_/g, ' ')}</strong></div>
-            <div><small>Latest Mark Price close</small><strong>{marketStructure.latest_close ? Number(marketStructure.latest_close).toLocaleString() : '—'}</strong></div>
+            <div><small>Latest Mark Price close</small><strong>{marketStructure.latest_close ? Number(marketStructure.latest_close).toLocaleString() : 'â€”'}</strong></div>
             <div><small>Confirmed swings</small><strong>{marketStructure.swings.length}</strong></div>
             <div><small>Structure events</small><strong>{marketStructure.events.length}</strong></div>
             <div><small>Detected FVG zones</small><strong>{marketStructure.fair_value_gaps.length}</strong></div>
             <div><small>Closed candles</small><strong>{marketStructure.closed_candles}</strong></div>
           </div>
           {marketStructure.events.length ? <div className="signal-list">{marketStructure.events.map((event, index) => <article className="signal-item" key={event.code + event.timestamp + index}>
-            <div><strong>{event.code.replace(/_/g, ' ').toUpperCase()} · {event.direction}</strong><span>{Number(event.level).toLocaleString()} · {new Date(event.timestamp).toLocaleString()}</span></div>
+            <div><strong>{event.code.replace(/_/g, ' ').toUpperCase()} Â· {event.direction}</strong><span>{Number(event.level).toLocaleString()} Â· {new Date(event.timestamp).toLocaleString()}</span></div>
             <p>{event.explanation}</p>
           </article>)}</div> : <div className="empty-state">No new structure break or sweep was confirmed on the latest closed candle.</div>}
           <div className="table-wrap">
@@ -923,17 +939,89 @@ function App() {
             </table>
           </div>
           <div className="caveat-list"><strong>Method and limitations</strong><ul>{marketStructure.caveats.map((item) => <li key={item}>{item}</li>)}</ul></div>
-          <p className="footnote">Provider: {marketStructure.provider} · {marketStructure.symbol} · {marketStructure.period} · Updated {new Date(marketStructure.observed_at).toLocaleString()}</p>
+          <p className="footnote">Provider: {marketStructure.provider} Â· {marketStructure.symbol} Â· {marketStructure.period} Â· Updated {new Date(marketStructure.observed_at).toLocaleString()}</p>
         </>}
         {!marketStructure && !marketStructureBusy && !marketStructureError && <div className="empty-state">Run the structure analysis to inspect confirmed swings and structural events for this symbol.</div>}
       </section>
 
+        </div>
+        <div className="dashboard-column dashboard-center">
+      <section className="panel">
+        <form className="controls" onSubmit={(event) => { event.preventDefault(); void loadCandles(); }}>
+          <label>Market symbol<input value={symbol} onChange={(event) => setSymbol(event.target.value.toUpperCase())} maxLength={30} required /></label>
+          <label>Timeframe<select value={interval} onChange={(event) => setInterval(event.target.value)}>{['1m','3m','5m','15m','30m','1h','2h','4h','6h','8h','12h','1d','3d','1w','1M'].map((value) => <option key={value}>{value}</option>)}</select></label>
+          <label>Candles<select value={limit} onChange={(event) => setLimit(event.target.value)}>{['50','100','200','300','500','1000'].map((value) => <option key={value}>{value}</option>)}</select></label>
+          <label className="toggle"><input type="checkbox" checked={closedOnly} onChange={(event) => setClosedOnly(event.target.checked)} /> Closed candles only</label>
+          <button disabled={busy}>{busy ? 'Loadingâ€¦' : 'Load chart'}</button>
+        </form>
+      </section>
+      {error && <p className="error" role="alert">{error}</p>}
+      <section className="panel chart-panel">
+        <div className="section-heading"><div><p className="eyebrow">PRICE SERIES</p><h2>{data?.symbol || symbol} <span>{data?.interval || interval}</span></h2></div>{data && <div className="meta"><strong>{data.count}</strong><small>candles Â· {data.provider}</small></div>}</div>
+        {data?.candles.length ? <>
+          <div className="chart-wrap"><svg viewBox="0 0 800 190" role="img" aria-label={`Closing price chart for ${data.symbol}`}><line x1="8" y1="20" x2="792" y2="20" /><line x1="8" y1="95" x2="792" y2="95" /><line x1="8" y1="172" x2="792" y2="172" /><polyline points={points} /></svg></div>
+          <div className="table-wrap"><table><thead><tr><th>Time (UTC)</th><th>Open</th><th>High</th><th>Low</th><th>Close</th><th>Volume</th><th>Status</th></tr></thead><tbody>{[...data.candles].reverse().slice(0, 12).map((candle) => <tr key={candle.timestamp}><td>{new Date(candle.timestamp).toLocaleString('en-US', { timeZone: 'UTC' })}</td><td>{candle.open}</td><td>{candle.high}</td><td>{candle.low}</td><td>{candle.close}</td><td>{candle.volume}</td><td><span className={candle.is_closed ? 'closed' : 'open'}>{candle.is_closed ? 'Closed' : 'Open'}</span></td></tr>)}</tbody></table></div>
+        </> : <div className="empty-state">{busy ? 'Loading market dataâ€¦' : 'No candles loaded. Select a symbol and timeframe to begin.'}</div>}
+      </section>
+      <section className="panel">
+        <div className="section-heading">
+          <div><p className="eyebrow">FUTURES HISTORY</p><h2>Funding Â· Open interest Â· Long/short</h2></div>
+          <span className="pill">Historical Â· Read-only</span>
+        </div>
+        <div className="controls history-controls">
+          <label>Period<select value={historyPeriod} onChange={(event) => setHistoryPeriod(event.target.value)}>{['5m','15m','30m','1h','4h','1d'].map((value) => <option key={value}>{value}</option>)}</select></label>
+          <label>Records<select value={historyLimit} onChange={(event) => setHistoryLimit(event.target.value)}>{['30','50','100','200'].map((value) => <option key={value}>{value}</option>)}</select></label>
+          <button onClick={() => void loadFuturesHistory()} disabled={historyBusy || busy}>{historyBusy ? 'Loadingâ€¦' : 'Load futures history'}</button>
+        </div>
+        <p className="footnote">Long/short is a ratio of global accounts where supported. Exchange history windows and record availability differ.</p>
+        {historyError && <p className="error" role="alert">{historyError}</p>}
+        {futuresHistory && <div className="series-grid">
+          <div className="series-card"><small>Funding rate</small><strong>{futuresHistory.funding_rate.length ? (Number(futuresHistory.funding_rate[futuresHistory.funding_rate.length - 1].value) * 100).toFixed(4) + '%' : 'No data'}</strong><svg viewBox="0 0 800 190" role="img" aria-label="Funding rate history"><polyline points={seriesPolyline(futuresHistory.funding_rate)} /></svg><span>{futuresHistory.funding_rate.length} points</span></div>
+          <div className="series-card"><small>Open interest</small><strong>{futuresHistory.open_interest.length ? Number(futuresHistory.open_interest[futuresHistory.open_interest.length - 1].value).toLocaleString(undefined, { maximumFractionDigits: 3 }) : 'No data'}</strong><svg viewBox="0 0 800 190" role="img" aria-label="Open interest history"><polyline points={seriesPolyline(futuresHistory.open_interest)} /></svg><span>{futuresHistory.open_interest.length} points</span></div>
+          <div className="series-card"><small>Long / short account ratio</small><strong>{futuresHistory.long_short_ratio.length ? Number(futuresHistory.long_short_ratio[futuresHistory.long_short_ratio.length - 1].value).toFixed(3) : 'No data'}</strong><svg viewBox="0 0 800 190" role="img" aria-label="Long short ratio history"><polyline points={seriesPolyline(futuresHistory.long_short_ratio)} /></svg><span>{futuresHistory.long_short_ratio.length} points</span></div>
+        </div>}
+        {futuresHistory && <p className="footnote">Source: {futuresHistory.provider} Â· {futuresHistory.symbol} Â· {futuresHistory.period} Â· Updated {new Date(futuresHistory.observed_at).toLocaleString()}</p>}
+      </section>
+      <section className="panel">
+        <div className="section-heading">
+          <div><p className="eyebrow">FUTURES INTELLIGENCE</p><h2>Positioning context analysis</h2></div>
+          <span className="pill">Rule-based Â· Not a trade signal</span>
+        </div>
+        <div className="controls history-controls">
+          <label>Analysis interval<select value={historyPeriod} onChange={(event) => setHistoryPeriod(event.target.value)}>{['5m','15m','30m','1h','4h','1d'].map((value) => <option key={value}>{value}</option>)}</select></label>
+          <button onClick={() => void loadFuturesAnalysis()} disabled={analysisBusy || busy}>{analysisBusy ? 'Analyzingâ€¦' : 'Analyze futures context'}</button>
+        </div>
+        <p className="footnote">Combines futures Mark Price movement with Open Interest, Funding Rate and account ratio. It is descriptive, not predictive.</p>
+        {analysisError && <p className="error" role="alert">{analysisError}</p>}
+        {futuresAnalysis && <>
+          <div className="stats-grid">
+            <div><small>Mark Price change</small><strong>{futuresAnalysis.price_change_pct === null ? 'â€”' : Number(futuresAnalysis.price_change_pct).toFixed(3) + '%'}</strong></div>
+            <div><small>Open interest change</small><strong>{futuresAnalysis.open_interest_change_pct === null ? 'â€”' : Number(futuresAnalysis.open_interest_change_pct).toFixed(3) + '%'}</strong></div>
+            <div><small>Latest funding</small><strong>{futuresAnalysis.latest_funding_rate === null ? 'â€”' : (Number(futuresAnalysis.latest_funding_rate) * 100).toFixed(4) + '%'}</strong></div>
+            <div><small>Long / short ratio</small><strong>{futuresAnalysis.latest_long_short_ratio === null ? 'â€”' : Number(futuresAnalysis.latest_long_short_ratio).toFixed(3)}</strong></div>
+            <div><small>Positioning interpretation</small><strong>{futuresAnalysis.positioning.replace(/_/g, ' ')}</strong></div>
+            <div><small>Squeeze conditions</small><strong>{futuresAnalysis.squeeze_risk.replace(/_/g, ' ')}</strong></div>
+            <div><small>Funding bias</small><strong>{futuresAnalysis.funding_bias.replace(/_/g, ' ')}</strong></div>
+            <div><small>Confidence</small><strong>{futuresAnalysis.confidence}</strong></div>
+          </div>
+          <div className="signal-list">{futuresAnalysis.signals.map((signal) => <article className="signal-item" key={signal.code}>
+            <div><strong>{signal.label}</strong><span>{signal.direction.replace(/_/g, ' ')} Â· {signal.severity}</span></div>
+            <p>{signal.explanation}</p>
+          </article>)}</div>
+          <div className="caveat-list"><strong>Interpretation limits</strong><ul>{futuresAnalysis.caveats.map((item) => <li key={item}>{item}</li>)}</ul></div>
+          <p className="footnote">Updated {new Date(futuresAnalysis.observed_at).toLocaleString()} Â· {futuresAnalysis.symbol} Â· {futuresAnalysis.period}</p>
+        </>}
+      </section>
+
+
+        </div>
+        <div className="dashboard-column dashboard-right">
       <section className="panel">
         <div className="section-heading">
           <div><p className="eyebrow">FUTURES RISK LAB</p><h2>Isolated liquidation estimator</h2></div>
-          <span className="pill">Estimate only · No orders</span>
+          <span className="pill">Estimate only Â· No orders</span>
         </div>
-        <p className="footnote">Uses the supplied exchange maintenance-margin tiers. Bybit tiers can be loaded automatically; Binance account brackets must be supplied from a verified signed-account response.</p>
+        <p className="footnote">Uses supplied exchange maintenance-margin tiers. Bybit tiers can be loaded automatically; unverified account-specific brackets are not inferred.</p>
         <form className="controls risk-controls" onSubmit={runRiskEstimate}>
           <label>Position side<select value={riskSide} onChange={(event) => setRiskSide(event.target.value as 'long' | 'short')}><option value="long">Long</option><option value="short">Short</option></select></label>
           <label>Entry price<input type="number" min="0" step="any" value={riskEntry} onChange={(event) => setRiskEntry(event.target.value)} required /></label>
@@ -941,8 +1029,8 @@ function App() {
           <label>Leverage<input type="number" min="0" step="any" value={riskLeverage} onChange={(event) => setRiskLeverage(event.target.value)} required /></label>
           <label>Extra isolated margin<input type="number" min="0" step="any" value={riskExtraMargin} onChange={(event) => setRiskExtraMargin(event.target.value)} /></label>
           <label>Estimated close-fee rate<input type="number" min="0" step="any" value={riskFee} onChange={(event) => setRiskFee(event.target.value)} /></label>
-          <button type="button" onClick={() => void loadRiskTiers()} disabled={riskBusy}>{riskBusy ? 'Loading…' : 'Load exchange tiers'}</button>
-          <button disabled={riskBusy}>{riskBusy ? 'Calculating…' : 'Estimate liquidation'}</button>
+          <button type="button" onClick={() => void loadRiskTiers()} disabled={riskBusy}>{riskBusy ? 'Loadingâ€¦' : 'Load exchange tiers'}</button>
+          <button disabled={riskBusy}>{riskBusy ? 'Calculatingâ€¦' : 'Estimate liquidation'}</button>
         </form>
         <label className="json-field">Verified risk tiers (JSON)
           <textarea value={riskTiersJson} onChange={(event) => setRiskTiersJson(event.target.value)} rows={7} spellCheck={false} placeholder={'Paste the exchange risk tier array here, or load it automatically when supported.'} />
@@ -967,7 +1055,7 @@ function App() {
         </div>
         <div className="futures-actions">
           <p className="footnote">Public exchange stream. Events are stored in PostgreSQL when configured; a bounded 2,000-event in-memory buffer remains as a fallback. No exchange backfill is available.</p>
-          <button onClick={() => void startLiquidationStream()} disabled={liquidationBusy || liquidationLive}>{liquidationBusy ? 'Please wait…' : 'Start live stream'}</button>
+          <button onClick={() => void startLiquidationStream()} disabled={liquidationBusy || liquidationLive}>{liquidationBusy ? 'Please waitâ€¦' : 'Start live stream'}</button>
           <button className="quiet-button" onClick={() => void stopLiquidationStream()} disabled={liquidationBusy || !liquidationLive}>Stop stream</button>
         </div>
         {liquidationError && <p className="error" role="alert">{liquidationError}</p>}
@@ -977,7 +1065,7 @@ function App() {
           <div><small>Stream status</small><strong>{liquidationSnapshot?.status.state || 'Stopped'}</strong></div>
           <div><small>Events returned</small><strong>{liquidationSnapshot?.status.event_count ?? 0}</strong></div>
           <div><small>Durable storage</small><strong>{liquidationSnapshot?.storage_status || liquidationSnapshot?.status.persistence_state || 'Not configured'}</strong></div>
-          <div><small>Last event (UTC)</small><strong>{liquidationSnapshot?.status.last_event_time ? new Date(liquidationSnapshot.status.last_event_time).toLocaleTimeString() : '—'}</strong></div>
+          <div><small>Last event (UTC)</small><strong>{liquidationSnapshot?.status.last_event_time ? new Date(liquidationSnapshot.status.last_event_time).toLocaleTimeString() : 'â€”'}</strong></div>
         </div>
         {liquidationSnapshot?.events.length ? <div className="table-wrap"><table><thead><tr><th>Time (local)</th><th>Liquidated side</th><th>Qty</th><th>Price</th><th>Notional</th><th>Price basis</th></tr></thead><tbody>
           {liquidationSnapshot.events.map((item) => <tr key={item.event_id}><td>{new Date(item.event_time).toLocaleString()}</td><td><span className={item.liquidation_side === 'long' ? 'open' : 'closed'}>{item.liquidation_side.toUpperCase()}</span></td><td>{item.quantity}</td><td>{item.price}</td><td>{Number(item.notional).toLocaleString(undefined, { maximumFractionDigits: 2 })}</td><td>{item.price_kind.replace(/_/g, ' ')}</td></tr>)}
@@ -985,39 +1073,41 @@ function App() {
       </section>
 
 
+        </div>
+      </div>
       <section className="panel">
         <div className="section-heading">
           <div><p className="eyebrow">OBSERVED LIQUIDATION HEATMAP</p><h2>{symbol} price / time distribution</h2></div>
-          <span className="pill">Historical events · Not predictive</span>
+          <span className="pill">Historical events Â· Not predictive</span>
         </div>
         <div className="controls heatmap-controls">
           <label>Lookback<select value={heatmapWindow} onChange={(event) => setHeatmapWindow(event.target.value)}>{['1h','6h','24h','3d','7d'].map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>Time bucket<select value={heatmapBucket} onChange={(event) => setHeatmapBucket(event.target.value)}>{['1','5','15','60'].map((value) => <option key={value} value={value}>{value} min</option>)}</select></label>
-          <label>Exchange<select value={heatmapProvider} onChange={(event) => setHeatmapProvider(event.target.value)}><option value="all">All exchanges</option><option value="binance_usdm_futures">Binance USDⓈ-M</option><option value="bybit_linear_futures">Bybit Linear</option></select></label>
+          <label>Source<select value={heatmapProvider} onChange={(event) => setHeatmapProvider(event.target.value)}><option value="bybit_linear_futures">Bybit Linear</option></select></label>
           <label>Liquidated side<select value={heatmapSide} onChange={(event) => setHeatmapSide(event.target.value)}><option value="all">Long + Short</option><option value="long">Long liquidations</option><option value="short">Short liquidations</option></select></label>
-          <button onClick={() => void loadLiquidationHeatmap()} disabled={heatmapBusy}>{heatmapBusy ? 'Loading…' : 'Load heatmap'}</button>
+          <button onClick={() => void loadLiquidationHeatmap()} disabled={heatmapBusy}>{heatmapBusy ? 'Loadingâ€¦' : 'Load heatmap'}</button>
         </div>
         {heatmapError && <p className="error" role="alert">{heatmapError}</p>}
         {heatmapData && <>
           <div className="stats-grid">
             <div><small>Observed events</small><strong>{heatmapData.total_events.toLocaleString()}</strong></div>
             <div><small>Observed notional</small><strong>{Number(heatmapData.total_notional).toLocaleString(undefined, { maximumFractionDigits: 2 })}</strong></div>
-            <div><small>Exchanges represented</small><strong>{heatmapData.providers.length}</strong></div>
+            <div><small>Sources represented</small><strong>{heatmapData.providers.length}</strong></div>
           </div>
           {heatmapData.truncated && <p className="footnote">The query reached its event cap; this view may not include every event in the selected window.</p>}
           {heatmapRows.length ? <div className="heatmap-scroll">
-            <div className="heatmap-axis"><span>Price band (high → low)</span><span>Recent time buckets (UTC) · up to 96 shown</span></div>
+            <div className="heatmap-axis"><span>Price band (high â†’ low)</span><span>Recent time buckets (UTC) Â· up to 96 shown</span></div>
             <div className="heatmap-grid" style={{ gridTemplateColumns: 'repeat(' + heatmapColumns.length + ', minmax(12px, 1fr))' }}>
               {heatmapRows.flatMap((row) => {
                 const first = row.cells.find((cell) => cell !== null);
-                const label = first ? Number(first.price_from).toLocaleString(undefined, { maximumFractionDigits: 4 }) + ' – ' + Number(first.price_to).toLocaleString(undefined, { maximumFractionDigits: 4 }) : 'Bin ' + row.bin;
+                const label = first ? Number(first.price_from).toLocaleString(undefined, { maximumFractionDigits: 4 }) + ' â€“ ' + Number(first.price_to).toLocaleString(undefined, { maximumFractionDigits: 4 }) : 'Bin ' + row.bin;
                 return [
                   <div className="heatmap-price-label" key={'label-' + row.bin}>{label}</div>,
                   ...row.cells.map((cell, index) => <div
                     key={row.bin + '-' + heatmapColumns[index]}
                     className={'heat-cell ' + (cell ? (Number(cell.long_notional) > Number(cell.short_notional) ? 'long' : Number(cell.short_notional) > Number(cell.long_notional) ? 'short' : 'mixed') : 'empty')}
                     style={{ opacity: cell ? Math.max(0.18, Number(cell.total_notional) / heatmapMaxNotional) : 0.12 }}
-                    title={cell ? new Date(cell.time_bucket).toLocaleString() + ' · ' + label + ' · ' + cell.events + ' events · long ' + cell.long_events + ' / short ' + cell.short_events + ' · notional ' + Number(cell.total_notional).toLocaleString() : 'No observed events'}
+                    title={cell ? new Date(cell.time_bucket).toLocaleString() + ' Â· ' + label + ' Â· ' + cell.events + ' events Â· long ' + cell.long_events + ' / short ' + cell.short_events + ' Â· notional ' + Number(cell.total_notional).toLocaleString() : 'No observed events'}
                   />),
                 ];
               })}
@@ -1026,7 +1116,7 @@ function App() {
               {heatmapColumns.filter((_, index) => index === 0 || index === heatmapColumns.length - 1 || index % Math.max(1, Math.floor(heatmapColumns.length / 6)) === 0).map((timestamp) => <span key={timestamp}>{new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>)}
             </div>
           </div> : <div className="empty-state">No persisted liquidation events match these filters in the selected window.</div>}
-          <p className="footnote">{heatmapData.data_semantics} · {heatmapData.truncated ? 'Result capped' : 'All queried rows included'} · {heatmapData.window} window</p>
+          <p className="footnote">{heatmapData.data_semantics} Â· {heatmapData.truncated ? 'Result capped' : 'All queried rows included'} Â· {heatmapData.window} window</p>
         </>}
         {!heatmapData && !heatmapBusy && !heatmapError && <div className="empty-state">Load the heatmap to inspect persisted liquidation events by price and time. PostgreSQL storage is required.</div>}
       </section>
@@ -1035,13 +1125,13 @@ function App() {
       <section className="panel">
         <div className="section-heading">
           <div><p className="eyebrow">LIQUIDATION CLUSTER ANALYSIS</p><h2>{symbol} observed price concentrations</h2></div>
-          <span className="pill">Descriptive · Not a forecast</span>
+          <span className="pill">Descriptive Â· Not a forecast</span>
         </div>
         <div className="controls cluster-controls">
           <label>Lookback<select value={clusterWindow} onChange={(event) => setClusterWindow(event.target.value)}>{['1h','6h','24h','3d','7d'].map((value) => <option key={value}>{value}</option>)}</select></label>
           <label>Liquidated side<select value={clusterSide} onChange={(event) => setClusterSide(event.target.value)}><option value="all">Long + Short</option><option value="long">Long</option><option value="short">Short</option></select></label>
           <label>Minimum band strength<select value={clusterStrength} onChange={(event) => setClusterStrength(event.target.value)}>{['20','35','50','65','80'].map((value) => <option key={value} value={value}>{value}% of strongest band</option>)}</select></label>
-          <button onClick={() => void loadLiquidationClusters()} disabled={clusterBusy}>{clusterBusy ? 'Analyzing…' : 'Detect clusters'}</button>
+          <button onClick={() => void loadLiquidationClusters()} disabled={clusterBusy}>{clusterBusy ? 'Analyzingâ€¦' : 'Detect clusters'}</button>
         </div>
         {clusterError && <p className="error" role="alert">{clusterError}</p>}
         {clusterData && <>
@@ -1052,7 +1142,7 @@ function App() {
           </div>
           {proximityAlert && <div className={proximityAlert.triggered ? 'proximity-alert triggered' : 'proximity-alert'}>
             <strong>{proximityAlert.triggered ? 'Price near an observed liquidation zone' : 'Nearest observed liquidation zone'}</strong>
-            <span>Mark Price is {proximityAlert.distancePct.toFixed(3)}% from {proximityAlert.cluster.price_from}–{proximityAlert.cluster.price_to} ({proximityAlert.cluster.dominant_side} event cluster).</span>
+            <span>Mark Price is {proximityAlert.distancePct.toFixed(3)}% from {proximityAlert.cluster.price_from}â€“{proximityAlert.cluster.price_to} ({proximityAlert.cluster.dominant_side} event cluster).</span>
             <small>This is proximity to historical observed events, not a prediction of open-position liquidation levels.</small>
           </div>}
           {markPriceHistory?.candles.length ? <div className="mark-chart-wrap">
@@ -1066,8 +1156,8 @@ function App() {
             <p className="footnote">Futures Mark Price candles and recorded liquidation price bands use the selected futures venue. Cluster bands are historical event concentrations, not estimated liquidation levels.</p>
           </div> : <div className="empty-state">Load cluster analysis to retrieve the matching futures Mark Price chart.</div>}
           {liquidationAlerts.length > 0 && <div className="alert-history">
-            <strong>Recent monitor alerts · current browser session</strong>
-            {liquidationAlerts.map((alert) => <div key={alert.id}><span>{alert.kind === 'concentration' ? 'Concentration change' : 'Proximity'}</span><small>{new Date(alert.createdAt).toLocaleTimeString()} · {alert.message}</small></div>)}
+            <strong>Recent monitor alerts Â· current browser session</strong>
+            {liquidationAlerts.map((alert) => <div key={alert.id}><span>{alert.kind === 'concentration' ? 'Concentration change' : 'Proximity'}</span><small>{new Date(alert.createdAt).toLocaleTimeString()} Â· {alert.message}</small></div>)}
           </div>}
 
         </>}
@@ -1078,20 +1168,20 @@ function App() {
             <div><small>Observed notional</small><strong>{Number(clusterData.total_notional).toLocaleString(undefined, { maximumFractionDigits: 2 })}</strong></div>
           </div>
           <div className="cluster-context">
-            <div><small>Funding rate · {clusterData.market_context.status}</small><strong>{clusterData.market_context.funding_rate ?? '—'}</strong></div>
-            <div><small>Open interest</small><strong>{clusterData.market_context.open_interest ? Number(clusterData.market_context.open_interest).toLocaleString() : '—'}</strong></div>
-            <div><small>OI change · 2 recent points</small><strong>{clusterData.market_context.open_interest_change_pct ? Number(clusterData.market_context.open_interest_change_pct).toFixed(2) + '%' : '—'}</strong></div>
-            <div><small>Long / Short ratio</small><strong>{clusterData.market_context.long_short_ratio ?? '—'}</strong></div>
+            <div><small>Funding rate Â· {clusterData.market_context.status}</small><strong>{clusterData.market_context.funding_rate ?? 'â€”'}</strong></div>
+            <div><small>Open interest</small><strong>{clusterData.market_context.open_interest ? Number(clusterData.market_context.open_interest).toLocaleString() : 'â€”'}</strong></div>
+            <div><small>OI change Â· 2 recent points</small><strong>{clusterData.market_context.open_interest_change_pct ? Number(clusterData.market_context.open_interest_change_pct).toFixed(2) + '%' : 'â€”'}</strong></div>
+            <div><small>Long / Short ratio</small><strong>{clusterData.market_context.long_short_ratio ?? 'â€”'}</strong></div>
           </div>
           <p className="footnote">{clusterData.market_context.note}</p>
           {clusterData.truncated && <p className="footnote">The query reached its event cap; the detected clusters may omit older events in this window.</p>}
           {clusterData.clusters.length ? <div className="cluster-list">
             {clusterData.clusters.map((cluster, index) => <article className="cluster-card" key={cluster.price_from + '-' + cluster.price_to}>
               <div className="cluster-card-head">
-                <strong>Cluster {index + 1} · {cluster.dominant_side.toUpperCase()}</strong>
+                <strong>Cluster {index + 1} Â· {cluster.dominant_side.toUpperCase()}</strong>
                 <span>{Number(cluster.strength_pct).toFixed(1)}% strength</span>
               </div>
-              <div className="cluster-price">{Number(cluster.price_from).toLocaleString()} – {Number(cluster.price_to).toLocaleString()}</div>
+              <div className="cluster-price">{Number(cluster.price_from).toLocaleString()} â€“ {Number(cluster.price_to).toLocaleString()}</div>
               <div className="cluster-bar"><span style={{ width: Math.min(100, Number(cluster.strength_pct)) + '%' }} /></div>
               <div className="cluster-stats">
                 <span>{cluster.events} events</span>
@@ -1101,7 +1191,7 @@ function App() {
               <small className="muted">Last observed: {new Date(cluster.last_event_time).toLocaleString()}</small>
             </article>)}
           </div> : <div className="empty-state">No price bands met the selected strength and minimum-event filters.</div>}
-          <p className="footnote">{clusterData.method} · Context fields are from the configured derivatives venue; no causal relationship is inferred.</p>
+          <p className="footnote">{clusterData.method} Â· Context fields are from the configured derivatives venue; no causal relationship is inferred.</p>
         </>}
         {!clusterData && !clusterBusy && !clusterError && <div className="empty-state">Detect clusters from persisted liquidation events. PostgreSQL storage is required.</div>}
       </section>
@@ -1109,14 +1199,14 @@ function App() {
       <section className="panel">
         <div className="section-heading">
           <div><p className="eyebrow">STRATEGY RESEARCH</p><h2>SMA crossover backtest</h2></div>
-          <span className="pill">Long-only · Historical data</span>
+          <span className="pill">Long-only Â· Historical data</span>
         </div>
         <form className="controls backtest-controls" onSubmit={runBacktest}>
           <label>Start (local time)<input type="datetime-local" value={backtestStart} onChange={(event) => setBacktestStart(event.target.value)} required /></label>
           <label>End (local time)<input type="datetime-local" value={backtestEnd} onChange={(event) => setBacktestEnd(event.target.value)} required /></label>
           <label>Fast SMA<input type="number" min="1" max="500" value={fastPeriod} onChange={(event) => setFastPeriod(event.target.value)} required /></label>
           <label>Slow SMA<input type="number" min="2" max="1000" value={slowPeriod} onChange={(event) => setSlowPeriod(event.target.value)} required /></label>
-          <button disabled={backtestBusy || busy}>{backtestBusy ? 'Running…' : 'Run backtest'}</button>
+          <button disabled={backtestBusy || busy}>{backtestBusy ? 'Runningâ€¦' : 'Run backtest'}</button>
         </form>
         <p className="footnote">Signals use closed candles and execute at the next candle open. Default fees and slippage are applied.</p>
         {backtestError && <p className="error" role="alert">{backtestError}</p>}
@@ -1128,7 +1218,7 @@ function App() {
             <div><small>Win rate</small><strong>{Number(backtestResult.result.win_rate_pct).toFixed(1)}%</strong></div>
             <div><small>Trades</small><strong>{backtestResult.result.trade_count}</strong></div>
             <div><small>Candles used</small><strong>{backtestResult.candles_used}</strong></div>
-            <div><small>Profit factor</small><strong>{backtestResult.result.profit_factor === null ? '—' : Number(backtestResult.result.profit_factor).toFixed(2)}</strong></div>
+            <div><small>Profit factor</small><strong>{backtestResult.result.profit_factor === null ? 'â€”' : Number(backtestResult.result.profit_factor).toFixed(2)}</strong></div>
             <div><small>Expectancy</small><strong>{Number(backtestResult.result.expectancy).toFixed(2)}</strong></div>
             <div><small>Exposure</small><strong>{Number(backtestResult.result.exposure_pct).toFixed(1)}%</strong></div>
           </div>
@@ -1153,7 +1243,7 @@ function App() {
           <p className="footnote">Drawdown uses candle-close marked-to-market equity with estimated liquidation fees. Exposure is the share of candles spent holding a position. Profit factor is unavailable when there are no losing trades. Provider: {backtestResult.provider}.</p>
         </>}
       </section>
-      <footer>ChartAnalyzer Next · Local quantitative research MVP · Market data is informational, not investment advice.</footer>
+      <footer>ChartAnalyzer Next Â· Local quantitative research MVP Â· Market data is informational, not investment advice.</footer>
     </main>
   );
 }

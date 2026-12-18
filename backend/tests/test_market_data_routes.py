@@ -171,3 +171,65 @@ def test_candle_cache_isolated_by_provider(monkeypatch):
     assert response_b.status_code == 200, response_b.text
     assert response_a.json()["candles"][0]["close"] == "11"
     assert response_b.json()["candles"][0]["close"] == "22"
+
+
+
+def test_candles_endpoint_accepts_dedicated_atlas_readonly_bearer(monkeypatch):
+    token = "atlas-readonly-test-token-that-is-long-enough"
+    monkeypatch.setattr(settings, "atlas_readonly_token", token)
+    provider = FakeNamedProvider("atlas-test-provider", "20")
+    app.dependency_overrides[get_market_data_provider] = lambda: provider
+    client = TestClient(app)
+    try:
+        response = client.get(
+            "/api/v1/market-data/candles",
+            params={"symbol": "BTCUSDT", "interval": "1h", "limit": 10},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["provider"] == "atlas-test-provider"
+    assert payload["symbol"] == "BTCUSDT"
+    assert payload["count"] == 1
+
+
+def test_candles_endpoint_rejects_invalid_atlas_readonly_bearer(monkeypatch):
+    monkeypatch.setattr(
+        settings,
+        "atlas_readonly_token",
+        "atlas-readonly-test-token-that-is-long-enough",
+    )
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/market-data/candles",
+        params={"symbol": "BTCUSDT"},
+        headers={"Authorization": "Bearer invalid-token"},
+    )
+    assert response.status_code == 401
+
+
+def test_history_endpoint_accepts_dedicated_atlas_readonly_bearer(monkeypatch):
+    token = "atlas-readonly-test-token-that-is-long-enough"
+    monkeypatch.setattr(settings, "atlas_readonly_token", token)
+    provider = FakeHistoricalProvider()
+    app.dependency_overrides[get_market_data_provider] = lambda: provider
+    client = TestClient(app)
+    try:
+        response = client.get(
+            "/api/v1/market-data/candles/history",
+            params={
+                "symbol": "BTCUSDT",
+                "start_time": "2026-01-01T00:00:00Z",
+                "end_time": "2026-01-02T00:00:00Z",
+                "closed_only": "true",
+            },
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200, response.text
+    assert response.json()["count"] == 1

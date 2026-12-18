@@ -118,3 +118,42 @@ def test_binance_risk_tiers_are_not_falsely_claimed_public(monkeypatch):
         "/api/v1/derivatives/risk-tiers", params={"symbol": "BTCUSDT"}
     )
     assert response.status_code == 501
+
+
+def test_okx_risk_tier_endpoint_fails_closed_until_tier_mapping_is_verified(monkeypatch):
+    class FakeOKXProvider:
+        name = "okx_linear_futures"
+
+    monkeypatch.setattr(futures_risk_routes, "get_futures_provider", FakeOKXProvider)
+    response = authenticated_client().get(
+        "/api/v1/derivatives/risk-tiers", params={"symbol": "BTCUSDT"}
+    )
+    assert response.status_code == 501
+    assert "not supported" in response.json()["detail"].lower()
+
+
+def test_risk_tier_route_accepts_atlas_readonly_token_and_fails_closed_for_okx(monkeypatch):
+    class FakeOKXProvider:
+        name = "okx_linear_futures"
+
+    token = "atlas-test-token-" + ("x" * 48)
+    monkeypatch.setattr(settings, "atlas_readonly_token", token)
+    monkeypatch.setattr(futures_risk_routes, "get_futures_provider", FakeOKXProvider)
+    response = TestClient(app).get(
+        "/api/v1/derivatives/risk-tiers",
+        params={"symbol": "BTCUSDT"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 501
+    assert "not supported" in response.json()["detail"].lower()
+
+
+def test_risk_tier_route_rejects_invalid_atlas_readonly_token(monkeypatch):
+    token = "atlas-test-token-" + ("x" * 48)
+    monkeypatch.setattr(settings, "atlas_readonly_token", token)
+    response = TestClient(app).get(
+        "/api/v1/derivatives/risk-tiers",
+        params={"symbol": "BTCUSDT"},
+        headers={"Authorization": "Bearer invalid-token"},
+    )
+    assert response.status_code == 401

@@ -1,30 +1,16 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from app.auth import current_user
+from app.auth import market_data_access
 from app.market_data.cache import AsyncTTLCache
 from app.market_data.futures import (
-    BinanceUsdmFuturesAdapter,
-    BybitLinearFuturesAdapter,
     FuturesMarketDataError,
     FuturesMarketDataProvider,
 )
+from app.market_data.futures_registry import get_futures_provider
 from app.market_data.symbol import Symbol
-from app.settings import settings
 
 router = APIRouter(prefix="/api/v1/derivatives", tags=["derivatives"])
 _overview_cache: AsyncTTLCache = AsyncTTLCache(ttl_seconds=10, max_entries=256)
-
-
-def get_futures_provider() -> FuturesMarketDataProvider:
-    """Select the derivatives venue matching the configured spot data venue."""
-    providers: dict[str, type] = {
-        "binance_spot": BinanceUsdmFuturesAdapter,
-        "bybit_spot": BybitLinearFuturesAdapter,
-    }
-    provider_type = providers.get(settings.market_data_provider)
-    if provider_type is None:
-        raise RuntimeError("No futures provider configured for the selected exchange")
-    return provider_type()
 
 
 @router.get("/overview")
@@ -34,7 +20,7 @@ async def futures_overview(
     adapter: FuturesMarketDataProvider = Depends(get_futures_provider),  # noqa: B008
 ):
     """Return public linear-perpetual market context; no trading endpoints are exposed."""
-    current_user(request)
+    market_data_access(request)
     try:
         normalized_symbol = str(Symbol(symbol))
     except ValueError as exc:

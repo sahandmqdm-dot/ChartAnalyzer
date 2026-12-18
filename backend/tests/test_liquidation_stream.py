@@ -76,3 +76,49 @@ def test_collector_deduplicates_and_bounds_recent_events():
     assert len(collector.events) == 1
     assert collector.events[0].event_id == second.event_id
     assert collector.snapshot()["status"]["event_count"] == 1
+
+
+def test_collector_rejects_zero_max_events():
+    try:
+        LiquidationCollector("bybit_linear_futures", "BTCUSDT", max_events=0)
+    except ValueError as exc:
+        assert str(exc) == "max_events must be at least 1"
+    else:
+        raise AssertionError("Expected ValueError for max_events=0")
+
+
+def test_collector_rejects_negative_max_events():
+    try:
+        LiquidationCollector("bybit_linear_futures", "BTCUSDT", max_events=-1)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Expected ValueError for negative max_events")
+
+
+def test_collector_start_rejects_legacy_binance_provider():
+    collector = LiquidationCollector("binance_usdm_futures", "BTCUSDT")
+
+    try:
+        collector.start()
+    except RuntimeError as exc:
+        assert str(exc) == "Unsupported liquidation stream provider"
+    else:
+        raise AssertionError("Expected RuntimeError for unsupported provider")
+
+    assert collector._task is None
+    assert collector.state == "stopped"
+
+
+def test_collector_start_rejects_unknown_provider():
+    collector = LiquidationCollector("unknown_provider", "BTCUSDT")
+
+    try:
+        collector.start()
+    except RuntimeError as exc:
+        assert str(exc) == "Unsupported liquidation stream provider"
+    else:
+        raise AssertionError("Expected RuntimeError for unknown provider")
+
+    assert collector._task is None
+    assert collector.state == "stopped"

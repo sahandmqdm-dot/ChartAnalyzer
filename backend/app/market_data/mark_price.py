@@ -146,3 +146,33 @@ class BybitLinearMarkPriceAdapter(_MarkPriceAdapter):
         if not isinstance(rows, list):
             raise FuturesMarketDataError("Bybit returned an unexpected mark price payload")
         return self._normalize(rows, normalized, period, datetime.now(UTC))
+
+
+class OKXLinearMarkPriceAdapter(_MarkPriceAdapter):
+    """Public OKX V5 linear-swap historical mark-price candles."""
+
+    name = "okx_linear_futures"
+    _bars: ClassVar[dict[str, str]] = {
+        "5m": "5m", "15m": "15m", "30m": "30m",
+        "1h": "1H", "4h": "4H", "1d": "1D",
+    }
+
+    async def fetch_mark_price_history(self, symbol: str, period: str, limit: int) -> MarkPriceHistory:
+        normalized = str(Symbol(symbol))
+        if not normalized.endswith("USDT") or len(normalized) <= 4:
+            raise ValueError("OKX mark-price adapter supports USDT-settled symbols only")
+        if period not in self._bars:
+            raise ValueError("unsupported mark price period")
+        if not 1 <= limit <= 200:
+            raise ValueError("limit must be between 1 and 200")
+        inst_id = f"{normalized[:-4]}-USDT-SWAP"
+        payload = await self._get_json(
+            "https://www.okx.com/api/v5/market/history-mark-price-candles",
+            {"instId": inst_id, "bar": self._bars[period], "limit": str(min(limit, 100))},
+        )
+        if not isinstance(payload, dict) or payload.get("code") != "0":
+            raise FuturesMarketDataError("OKX returned an unsuccessful mark-price response")
+        rows = payload.get("data")
+        if not isinstance(rows, list):
+            raise FuturesMarketDataError("OKX returned an unexpected mark-price payload")
+        return self._normalize(rows, normalized, period, datetime.now(UTC))

@@ -20,9 +20,14 @@ def test_secret_is_accepted():
     assert Settings(_env_file=None, app_secret=value).app_secret == value
 
 
-def test_market_data_provider_defaults_to_binance():
+def test_market_data_provider_defaults_to_nobitex():
     value = Settings(_env_file=None, app_secret="test-secret-with-more-than-32-characters")
-    assert value.market_data_provider == "binance_spot"
+    assert value.market_data_provider == "nobitex_spot"
+
+
+def test_futures_market_data_provider_defaults_to_okx():
+    value = Settings(_env_file=None, app_secret="test-secret-with-more-than-32-characters")
+    assert value.futures_market_data_provider == "okx_linear"
 
 
 def test_market_data_provider_can_be_configured():
@@ -61,3 +66,35 @@ def test_provider_setting_rejects_unknown_values():
             app_secret="test-secret-with-more-than-32-characters",
             market_data_provider="not-an-exchange",
         )
+
+
+def test_futures_provider_setting_rejects_unknown_values():
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            app_secret="test-secret-with-more-than-32-characters",
+            futures_market_data_provider="not-a-futures-provider",
+        )
+
+
+def test_bybit_linear_remains_an_explicit_futures_provider_option():
+    value = Settings(
+        _env_file=None,
+        app_secret="test-secret-with-more-than-32-characters",
+        futures_market_data_provider="bybit_linear",
+    )
+    assert value.futures_market_data_provider == "bybit_linear"
+
+
+
+def test_atlas_gateway_spot_is_an_explicit_optional_provider():
+    value = Settings(
+        _env_file=None,
+        app_secret="test-secret-with-more-than-32-characters",
+        market_data_provider="atlas_gateway_spot",
+        ATLAS_GATEWAY_URL="http://127.0.0.1:8773",
+        ATLAS_GATEWAY_TOKEN="t" * 40,
+    )
+    assert value.market_data_provider == "atlas_gateway_spot"
+    assert value.atlas_gateway_url == "http://127.0.0.1:8773"
+    assert value.atlas_gateway_token == "t" * 40

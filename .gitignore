@@ -8,3 +8,29 @@ __pycache__/
 !.env.example
 node_modules/
 dist/
+# Python packaging artifacts
+*.egg-info/
+# TypeScript build cache
+*.tsbuildinfo
+# Local backups
+/backups/
+
+# Windows native runtime artifacts
+/runtime/
+
+# Generated test databases and local runtime logs
+/backend/runtime/pytest-tmp-audit/
+/backend/runtime/audit-full-20261215/
+/backend/runtime/*.log
+# Local runtime databases, pytest artifacts and logs
+/backend/runtime/
+# Local recovery copies are retained on disk, never versioned
+*.bak
+*.bak-*
+*.backup
+*.backup-*
+*.before
+*.pre_*
+*.old
+*.bak_*
+*.backup_*

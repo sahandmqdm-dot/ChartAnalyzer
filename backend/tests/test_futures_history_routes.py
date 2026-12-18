@@ -10,7 +10,7 @@ from app.settings import settings
 
 
 class FakeHistoryAdapter:
-    name = "binance_usdm_futures"
+    name = "bybit_linear_futures"
 
     def __init__(self):
         pass
@@ -21,7 +21,7 @@ class FakeHistoryAdapter:
             value=Decimal("0.001"),
         )
         return FuturesHistory(
-            provider="binance_usdm_futures",
+            provider="bybit_linear_futures",
             market_type="linear_perpetual",
             symbol=symbol,
             period=period,
@@ -43,9 +43,10 @@ def test_futures_history_returns_normalized_series(monkeypatch):
     from app.market_data import futures_history_routes
 
     monkeypatch.setattr(settings, "admin_username", "admin")
-    monkeypatch.setattr(settings, "market_data_provider", "binance_spot")
     monkeypatch.setattr(
-        futures_history_routes, "BinanceUsdmFuturesHistoryAdapter", FakeHistoryAdapter
+        futures_history_routes,
+        "get_futures_history_provider",
+        FakeHistoryAdapter,
     )
     client = TestClient(app)
     client.cookies.set("ca_session", _session_token("admin"))
