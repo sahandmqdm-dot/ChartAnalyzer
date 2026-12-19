@@ -30,6 +30,11 @@ import agent_core as AC
 import trend_engine as TE
 import predictive_intelligence as PMI
 from iran_crypto_market import IranCryptoMarket
+from clock_authority_client import (
+    ClockAuthorityUnavailable,
+    dashboard_clock_status,
+    require_clock_authority_ready,
+)
 
 
 class HTTPException(Exception):
@@ -44,12 +49,14 @@ class App:
 
     def get(self, path, **kw):
         def d(f):
+            f._requires_clock_authority = bool(kw.get("analysis", False))
             self.routes[("GET", path)] = f
             return f
         return d
 
     def post(self, path, **kw):
         def d(f):
+            f._requires_clock_authority = bool(kw.get("analysis", False))
             self.routes[("POST", path)] = f
             return f
         return d
@@ -1598,7 +1605,7 @@ def api_journal(symbol: str = "ramzinex:USDTIRR", tf: str = "1h", horizon: float
         raise HTTPException(400, redact(f"{type(e).__name__}: {e}"))
 
 
-@app.get("/api/futures/scenarios")
+@app.get("/api/futures/scenarios", analysis=True)
 def api_futures_scenarios(symbol: str = "BTCUSDT", tf: str = "1h", limit: int = 240):
     """Read-only Binance USD-M context plus research-only LONG/SHORT watch scenarios."""
     from datetime import UTC, datetime, timedelta
@@ -1704,9 +1711,17 @@ def api_futures_scenarios(symbol: str = "BTCUSDT", tf: str = "1h", limit: int = 
         raise HTTPException(502, "Binance USD-M returned invalid or unexpected data; inspect local application logs.")
 
 
+@app.get("/api/clock-authority")
+def api_clock_authority_status():
+    """Expose central time quality to the dashboard without blocking diagnostics."""
+    return dashboard_clock_status()
+
+
 @app.get("/api/iran-crypto/status")
 def api_iran_crypto_status():
-    return iran_crypto_market().status()
+    result = iran_crypto_market().status()
+    result["local_clock_authority"] = dashboard_clock_status()
+    return result
 
 
 def _iran_mcp_call(method, **kwargs):
@@ -1730,7 +1745,9 @@ def api_iran_crypto_compare(coin: str = "BTC", quote: str = "IRT"):
     if not re.fullmatch(r"[A-Z0-9]{2,15}", coin) or quote not in ("IRT", "USDT"):
         raise HTTPException(400, "coin or quote is invalid")
     return {"source": "iran-crypto-mcp", "read_only": True, "quote": quote,
-            "retrieved_at": time.time(), "data": _iran_mcp_call("compare", coin=coin, quote=quote)}
+            "retrieved_at": time.time(), "data": _iran_mcp_call("compare", coin=coin, quote=quote),
+            "local_clock_authority": dashboard_clock_status(),
+            "timestamp_trust": "UNTRUSTED_TIME"}
 
 
 @app.get("/api/iran-crypto/orderbook")
@@ -1739,7 +1756,9 @@ def api_iran_crypto_orderbook(coin: str = "BTC", exchange: str = "wallex", quote
     if not re.fullmatch(r"[A-Z0-9]{2,15}", coin) or not re.fullmatch(r"[a-z0-9_]{2,24}", exchange) or quote not in ("IRT", "USDT"):
         raise HTTPException(400, "coin, exchange or quote is invalid")
     return {"source": "iran-crypto-mcp", "read_only": True, "retrieved_at": time.time(),
-            "data": _iran_mcp_call("orderbook", coin=coin, exchange=exchange, quote=quote, levels=levels)}
+            "data": _iran_mcp_call("orderbook", coin=coin, exchange=exchange, quote=quote, levels=levels),
+            "local_clock_authority": dashboard_clock_status(),
+            "timestamp_trust": "UNTRUSTED_TIME"}
 
 
 @app.get("/api/iran-crypto/candles")
@@ -1748,10 +1767,49 @@ def api_iran_crypto_candles(coin: str = "BTC", exchange: str = "wallex", quote: 
     if not re.fullmatch(r"[A-Z0-9]{2,15}", coin) or not re.fullmatch(r"[a-z0-9_]{2,24}", exchange) or quote not in ("IRT", "USDT"):
         raise HTTPException(400, "coin, exchange or quote is invalid")
     return {"source": "iran-crypto-mcp", "read_only": True, "retrieved_at": time.time(),
-            "data": _iran_mcp_call("candles", coin=coin, exchange=exchange, quote=quote, timeframe=timeframe, limit=limit)}
+            "data": _iran_mcp_call("candles", coin=coin, exchange=exchange, quote=quote, timeframe=timeframe, limit=limit),
+            "local_clock_authority": dashboard_clock_status(),
+            "timestamp_trust": "UNTRUSTED_TIME"}
 
 
-@app.get("/api/analyze")
+@app.get("/api/raw-candles")
+def api_raw_candles(source: str = "ramzinex", symbol: str = "USDTIRR", tf: str = "1h",
+                    n: int = 500, exchange: str = "coinex",
+                    udf_url: str = "", csv_path: str = ""):
+    """Fetch and expose raw OHLCV without running analysis when local time is untrusted."""
+    if tf not in TF_MIN:
+        raise HTTPException(400, "unknown timeframe")
+    try:
+        count = max(60, min(int(n), 5000))
+        df = load_cached(source, symbol, tf, count, exchange, udf_url, csv_path)
+        from data_integrity import audit_ohlcv
+        audit = audit_ohlcv(df, TF_MIN[tf] * 60, check_stale=False)
+        clock = dashboard_clock_status()
+        return {
+            "source": source,
+            "symbol": symbol,
+            "timeframe": tf,
+            "raw_only": True,
+            "read_only": True,
+            "candles": df[["time", "open", "high", "low", "close", "volume"]].values.tolist(),
+            "data_integrity": audit,
+            "local_clock_authority": clock,
+            "local_timestamping_allowed": clock.get("timestamp_ingestion_allowed") is True
+                and clock.get("state") == "READY_FOR_LOCAL_TIMESTAMPING",
+            "timestamp_trust": "UNTRUSTED_TIME" if clock.get("state") != "READY_FOR_LOCAL_TIMESTAMPING"
+                else "EXCHANGE_EVENT_TIME_UNVERIFIED",
+            "analysis_allowed": False,
+            "pit_certified": False,
+            "execution_authorized": False,
+            "live_trading_enabled": False,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502, redact(f"{type(exc).__name__}: {exc}"))
+
+
+@app.get("/api/analyze", analysis=True)
 def api_analyze(source: str = "ramzinex", symbol: str = "USDTIRR", tf: str = "1h", n: int = 500,
                 exchange: str = "coinex", udf_url: str = "", csv_path: str = ""):
     try:
@@ -1777,7 +1835,7 @@ def api_analyze(source: str = "ramzinex", symbol: str = "USDTIRR", tf: str = "1h
     return res
 
 
-@app.get("/api/mtf")
+@app.get("/api/mtf", analysis=True)
 def api_mtf(source: str = "ramzinex", symbol: str = "USDTIRR", exchange: str = "coinex",
             udf_url: str = "", csv_path: str = ""):
     C = conf()
@@ -1846,7 +1904,7 @@ def trend_edge(S, tf, C):
             "naive_momentum_t": None if b is None else b["t_eff"], "significant": bool(ok), "note": note}
 
 
-@app.get("/api/trend")
+@app.get("/api/trend", analysis=True)
 def api_trend(source: str = "ramzinex", symbol: str = "USDTIRR", tf: str = "1d", exchange: str = "coinex",
               udf_url: str = "", csv_path: str = ""):
     try:
@@ -1860,7 +1918,7 @@ def api_trend(source: str = "ramzinex", symbol: str = "USDTIRR", tf: str = "1d",
         raise HTTPException(400, redact(f"{type(e).__name__}: {e}"))
 
 
-@app.get("/api/trend_mtf")
+@app.get("/api/trend_mtf", analysis=True)
 def api_trend_mtf(source: str = "ramzinex", symbol: str = "USDTIRR", exchange: str = "coinex",
                   udf_url: str = "", csv_path: str = ""):
     C = conf()
@@ -1969,7 +2027,7 @@ def _guard_holdout_research_access(df, source, symbol, tf):
         raise HTTPException(403, "This sample overlaps the sealed final holdout. Use the single-use holdout evaluation endpoint.")
 
 
-@app.get("/api/backtest")
+@app.get("/api/backtest", analysis=True)
 def api_backtest(source: str = "ramzinex", symbol: str = "USDTIRR", tf: str = "1h", n: int = 1200,
                  fee: float = -1.0, exchange: str = "coinex", udf_url: str = "", csv_path: str = ""):
     """Full-window descriptive run; its OHLCV sample and config are fingerprinted."""
@@ -1987,7 +2045,7 @@ def api_backtest(source: str = "ramzinex", symbol: str = "USDTIRR", tf: str = "1
         raise HTTPException(400, redact(f"{type(e).__name__}: {e}"))
 
 
-@app.get("/api/walk-forward")
+@app.get("/api/walk-forward", analysis=True)
 def api_walk_forward(source: str = "ramzinex", symbol: str = "USDTIRR", tf: str = "1h", n: int = 1200,
                      n_splits: int = 0, warmup_bars: int = 0, gap_bars: int = -1,
                      exchange: str = "coinex", udf_url: str = "", csv_path: str = ""):
@@ -2096,7 +2154,7 @@ def api_walk_forward(source: str = "ramzinex", symbol: str = "USDTIRR", tf: str 
         raise HTTPException(400, redact(f"{type(e).__name__}: {e}"))
 
 
-@app.get("/api/research-lab/permutation")
+@app.get("/api/research-lab/permutation", analysis=True)
 def api_research_permutation(source: str = "ramzinex", symbol: str = "USDTIRR", tf: str = "1h",
                              n: int = 1200, permutations: int = 500, block_bars: int = 24,
                              exchange: str = "coinex", udf_url: str = "", csv_path: str = ""):
@@ -2138,7 +2196,7 @@ def api_research_permutation(source: str = "ramzinex", symbol: str = "USDTIRR", 
         raise HTTPException(400, redact(f"{type(e).__name__}: {e}"))
 
 
-@app.post("/api/research-lab/run-hypothesis")
+@app.post("/api/research-lab/run-hypothesis", analysis=True)
 def api_run_registered_hypothesis(payload: dict):
     """Run one pre-registered declarative rule through the existing cost-aware WF engine."""
     try:
@@ -2241,7 +2299,7 @@ def api_run_registered_hypothesis(payload: dict):
     except Exception as e: raise HTTPException(400,redact(f"{type(e).__name__}: {e}"))
 
 
-@app.get("/api/research-lab/random-entry")
+@app.get("/api/research-lab/random-entry", analysis=True)
 def api_research_random_entry(source: str = "ramzinex", symbol: str = "USDTIRR", tf: str = "1h",
                              n: int = 1200, simulations: int = 500,
                              exchange: str = "coinex", udf_url: str = "", csv_path: str = ""):
@@ -2284,7 +2342,7 @@ def api_version():
     }
 
 
-@app.get("/api/research-lab")
+@app.get("/api/research-lab", analysis=True)
 def api_research_lab():
     from research_registry import ResearchRegistry
     from holdout_vault import HoldoutVault
@@ -2301,7 +2359,7 @@ def api_research_lab():
                             "The holdout vault stores an immutable seal record; it does not encrypt or physically isolate raw candle files."]}
 
 
-@app.get("/api/research-lab/split-preview")
+@app.get("/api/research-lab/split-preview", analysis=True)
 def api_research_split_preview(n: int = 1000, train_ratio: float = 0.60,
                               validation_ratio: float = 0.20, holdout_ratio: float = 0.20):
     from research_protocol import chronological_split
@@ -2326,7 +2384,7 @@ def _bounded_research_rows(payload, key, limit=5000):
     return rows
 
 
-@app.post("/api/research-lab/robustness")
+@app.post("/api/research-lab/robustness", analysis=True)
 def api_research_robustness(payload: dict):
     from research_robustness import parameter_neighborhood_stability, cross_symbol_stability, regime_stability
     try:
@@ -2337,7 +2395,7 @@ def api_research_robustness(payload: dict):
     except Exception as e: raise HTTPException(400,redact(f"{type(e).__name__}: {e}"))
 
 
-@app.post("/api/research-lab/hypotheses")
+@app.post("/api/research-lab/hypotheses", analysis=True)
 def api_register_hypothesis(payload: dict):
     from research_registry import ResearchRegistry
     try:
@@ -2359,7 +2417,7 @@ def api_register_hypothesis(payload: dict):
     except Exception as e:
         raise HTTPException(400, redact(f"{type(e).__name__}: {e}"))
 
-@app.get("/api/research-lab/fingerprint")
+@app.get("/api/research-lab/fingerprint", analysis=True)
 def api_research_fingerprint(source: str = "ramzinex", symbol: str = "USDTIRR", tf: str = "1h",
                             n: int = 1200, exchange: str = "coinex", udf_url: str = "", csv_path: str = ""):
     """Preview exact dataset and frozen strategy identities before sealing a holdout."""
@@ -2375,7 +2433,7 @@ def api_research_fingerprint(source: str = "ramzinex", symbol: str = "USDTIRR", 
     except Exception as e: raise HTTPException(400,redact(f"{type(e).__name__}: {e}"))
 
 
-@app.post("/api/research-lab/holdout/seal")
+@app.post("/api/research-lab/holdout/seal", analysis=True)
 def api_seal_holdout(payload: dict):
     """Seal a verified, strictly later OHLCV sample against the current frozen strategy."""
     from holdout_vault import HoldoutVault
@@ -2440,7 +2498,7 @@ def api_seal_holdout(payload: dict):
         raise HTTPException(400, redact(f"{type(e).__name__}: {e}"))
 
 
-@app.post("/api/research-lab/holdout/evaluate")
+@app.post("/api/research-lab/holdout/evaluate", analysis=True)
 def api_evaluate_holdout(payload: dict):
     """Consume the sealed holdout exactly once with the frozen config; no tuning interface."""
     try:
@@ -2469,7 +2527,7 @@ def api_evaluate_holdout(payload: dict):
     except Exception as e: raise HTTPException(400,redact(f"{type(e).__name__}: {e}"))
 
 
-@app.get("/api/margin")
+@app.get("/api/margin", analysis=True)
 def api_margin(market_type: str = "futures", side: str = "long",
                entry_price: float = 0.0, quantity: float = 0.0,
                leverage: float = 0.0, maintenance_margin_rate: float = -1.0,
@@ -2508,7 +2566,7 @@ def api_margin(market_type: str = "futures", side: str = "long",
         raise HTTPException(400, redact(f"{type(e).__name__}: {e}"))
 
 
-@app.get("/api/forecast")
+@app.get("/api/forecast", analysis=True)
 def api_forecast(source: str = "ramzinex", symbol: str = "USDTIRR", tf: str = "1h", hours: float = 12.0,
                  paths: int = 2000, exchange: str = "coinex", udf_url: str = "", csv_path: str = ""):
     try:
@@ -2520,7 +2578,7 @@ def api_forecast(source: str = "ramzinex", symbol: str = "USDTIRR", tf: str = "1
         raise HTTPException(400, redact(f"{type(e).__name__}: {e}"))
 
 
-@app.get("/api/pmi")
+@app.get("/api/pmi", analysis=True)
 def api_pmi(source: str = "ramzinex", symbol: str = "USDTIRR", tf: str = "1h", n: int = 1000,
             exchange: str = "coinex", udf_url: str = "", csv_path: str = "",
             horizons: str = "1,4,12,24", paths: int = 3000):
@@ -2747,7 +2805,7 @@ def _prospective_source_parts(input_source):
     raise ValueError("unknown prospective input source")
 
 
-@app.post("/api/prospective-holdout/register")
+@app.post("/api/prospective-holdout/register", analysis=True)
 def api_prospective_holdout_register(payload: dict):
     try:
         from datetime import timedelta
@@ -2806,7 +2864,7 @@ def api_prospective_holdout_status(cohort_id: str):
         raise HTTPException(400, redact(f"{type(e).__name__}: {e}"))
 
 
-@app.post("/api/prospective-holdout/tick")
+@app.post("/api/prospective-holdout/tick", analysis=True)
 def api_prospective_holdout_tick(payload: dict):
     """Resolve matured outcomes, then issue at most one new non-overlapping forecast."""
     try:
@@ -2944,7 +3002,7 @@ def api_prospective_holdout_tick(payload: dict):
         raise HTTPException(400, redact(f"{type(e).__name__}: {e}"))
 
 
-@app.post("/api/prospective-holdout/evaluate")
+@app.post("/api/prospective-holdout/evaluate", analysis=True)
 def api_prospective_holdout_evaluate(payload: dict):
     try:
         ledger = _prospective_ledger(str(payload.get("cohort_id") or ""))
@@ -3109,7 +3167,7 @@ def api_models(provider: str = "local", free: int = 0):
         raise HTTPException(502, redact(e))
 
 
-@app.post("/api/explain")
+@app.post("/api/explain", analysis=True)
 def api_explain(payload: dict):
     if not explain_rate_ok():
         raise HTTPException(429, "explain rate limit reached (explain_per_hour in config.json)")
@@ -4057,6 +4115,20 @@ def make_handler(token, hosts):
             f = app.routes.get((method, u.path))
             if not f:
                 return self._send(404, json.dumps({"detail": "not found"}))
+            if getattr(f, "_requires_clock_authority", False):
+                try:
+                    require_clock_authority_ready()
+                except ClockAuthorityUnavailable as exc:
+                    return self._send(503, json.dumps({
+                        "detail": "TIME_QUALITY_GATE_BLOCKED",
+                        "state": "UNTRUSTED_TIME",
+                        "reason": str(exc)[:240],
+                        "analysis_allowed": False,
+                        "raw_collection_allowed": True,
+                        "pit_certified": False,
+                        "execution_authorized": False,
+                        "live_trading_enabled": False,
+                    }))
             body = None
             if method == "POST":
                 ct = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
