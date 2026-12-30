@@ -1,4 +1,5 @@
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -20,6 +21,14 @@ class Settings(BaseSettings):
     atlas_gateway_token: str = Field(
         default="",
         validation_alias="ATLAS_GATEWAY_TOKEN",
+    )
+    atlas_market_data_url: str = Field(
+        default="http://127.0.0.1:8766/api/v1/market-data/events",
+        validation_alias="ATLAS_MARKET_DATA_URL",
+    )
+    atlas_futures_overview_enabled: bool = Field(
+        default=False,
+        validation_alias="ATLAS_FUTURES_OVERVIEW_ENABLED",
     )
     atlas_clock_authority_url: str = Field(
         default="http://127.0.0.1:8766/api/v1/market-data/clock-authority",
@@ -56,6 +65,17 @@ class Settings(BaseSettings):
             raise ValueError("ATLAS_GATEWAY_TOKEN must be at least 32 characters")
         if self.atlas_clock_authority_token and len(self.atlas_clock_authority_token) < 32:
             raise ValueError("ATLAS_CLOCK_AUTHORITY_TOKEN must be at least 32 characters")
+        market_data_url = urlsplit(self.atlas_market_data_url)
+        if (
+            market_data_url.scheme != "http"
+            or market_data_url.hostname not in {"127.0.0.1", "localhost", "::1"}
+            or market_data_url.username is not None
+            or market_data_url.password is not None
+            or market_data_url.path != "/api/v1/market-data/events"
+            or market_data_url.query
+            or market_data_url.fragment
+        ):
+            raise ValueError("ATLAS_MARKET_DATA_URL must target the loopback Atlas market-events API")
         if self.market_data_provider == "atlas_gateway_spot" and len(self.atlas_gateway_token) < 32:
             raise ValueError("ATLAS_GATEWAY_TOKEN is required when using atlas_gateway_spot")
         return self

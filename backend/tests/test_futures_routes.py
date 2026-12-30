@@ -57,6 +57,21 @@ def test_futures_overview_returns_normalized_authenticated_data(monkeypatch):
     assert body["open_interest_value"] == "2000"
 
 
+def test_futures_overview_rejects_symbol_outside_active_universe(monkeypatch):
+    monkeypatch.setattr(settings, "admin_username", "admin")
+    app.dependency_overrides[get_futures_provider] = FakeFuturesProvider
+    client = TestClient(app)
+    client.cookies.set("ca_session", _session_token("admin"))
+    try:
+        response = client.get(
+            "/api/v1/derivatives/overview", params={"symbol": "DOGEUSDT"}
+        )
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 422
+    assert "outside the active Atlas universe" in response.json()["detail"]
+
+
 def test_futures_overview_rejects_invalid_symbol(monkeypatch):
     monkeypatch.setattr(settings, "admin_username", "admin")
     app.dependency_overrides[get_futures_provider] = FakeFuturesProvider

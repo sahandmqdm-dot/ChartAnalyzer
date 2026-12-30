@@ -4,8 +4,8 @@ from app.auth import current_user
 from app.market_data.cache import AsyncTTLCache
 from app.market_data.futures import FuturesMarketDataError
 from app.market_data.futures_registry import get_mark_price_provider
+from app.market_data.futures_scope import normalize_futures_symbol
 from app.market_data.market_structure import analyze_market_structure
-from app.market_data.symbol import Symbol
 
 router = APIRouter(prefix="/api/v1/derivatives", tags=["derivatives"])
 _cache: AsyncTTLCache = AsyncTTLCache(ttl_seconds=30, max_entries=256)
@@ -23,7 +23,7 @@ async def market_structure(
     """Return rule-based market structure from closed linear-perpetual mark-price candles."""
     current_user(request)
     try:
-        normalized = str(Symbol(symbol))
+        normalized = normalize_futures_symbol(symbol)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if period not in _PERIODS:

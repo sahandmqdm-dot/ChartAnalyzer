@@ -8,8 +8,8 @@ from app.market_data.futures_risk import (
     estimate_isolated_liquidation,
 )
 from app.market_data.futures_routes import get_futures_provider
+from app.market_data.futures_scope import normalize_futures_symbol
 from app.market_data.risk_tiers import BybitLinearRiskTierAdapter
-from app.market_data.symbol import Symbol
 
 router = APIRouter(prefix="/api/v1/derivatives", tags=["derivatives"])
 _tier_cache: AsyncTTLCache = AsyncTTLCache(ttl_seconds=300, max_entries=256)
@@ -20,7 +20,7 @@ async def risk_tiers(request: Request, symbol: str = Query(min_length=2, max_len
     """Return public exchange risk tiers when the configured venue exposes them."""
     market_data_access(request)
     try:
-        normalized = str(Symbol(symbol))
+        normalized = normalize_futures_symbol(symbol)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -51,7 +51,7 @@ async def risk_estimate(request: Request, payload: IsolatedRiskEstimateRequest):
     """Calculate a tier-aware isolated linear position liquidation estimate."""
     current_user(request)
     try:
-        normalized = str(Symbol(payload.symbol))
+        normalized = normalize_futures_symbol(payload.symbol)
         validated = payload.model_copy(update={"symbol": normalized})
         result = estimate_isolated_liquidation(validated)
     except ValueError as exc:

@@ -9,7 +9,7 @@ from app.market_data.futures_registry import (
     get_futures_history_provider,
     get_mark_price_provider,
 )
-from app.market_data.symbol import Symbol
+from app.market_data.futures_scope import normalize_futures_symbol
 
 router = APIRouter(prefix="/api/v1/derivatives", tags=["derivatives"])
 _PERIODS = {"5m", "15m", "30m", "1h", "4h", "1d"}
@@ -24,7 +24,7 @@ async def futures_analysis(
     """Return descriptive futures positioning context; never a trade instruction."""
     market_data_access(request)
     try:
-        normalized = str(Symbol(symbol))
+        normalized = normalize_futures_symbol(symbol)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if period not in _PERIODS:
