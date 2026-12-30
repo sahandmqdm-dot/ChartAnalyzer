@@ -175,3 +175,26 @@ async def test_bybit_is_not_in_the_approved_atlas_confirmation_venue_set():
 def test_atlas_adapter_requires_readonly_bearer_token():
     with pytest.raises(ValueError, match="required"):
         AtlasFuturesEventAdapter(httpx.AsyncClient(), token="")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("venue", "raw_symbol"), [
+    ("okx", "BTC-USDT-SWAP"),
+    ("kucoin", "XBTUSDTM"),
+    ("gate", "BTC_USDT"),
+    ("mexc", "BTC_USDT"),
+])
+async def test_provider_native_symbols_normalize_to_canonical_symbol(venue, raw_symbol):
+    event = _event(venue)
+    event["symbol"] = raw_symbol
+    event["payload"]["symbol"] = raw_symbol
+    payload = {"schema": "atlas.market-events.read.v1", "status": "OK", "symbol": "BTCUSDT",
+               "market_type": "PERPETUAL", "events": [event],
+               "execution_authorized": False, "risk_authorized": False}
+    adapter = _adapter(payload)
+    try:
+        result = await adapter.fetch_overview("BTCUSDT")
+    finally:
+        await adapter._client.aclose()
+    assert result.symbol == "BTCUSDT"
+    assert result.provider == f"atlas_market_data:{venue}"

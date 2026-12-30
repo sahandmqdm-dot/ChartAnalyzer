@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
@@ -30,6 +31,25 @@ class AtlasFuturesEventAdapter:
             raise ValueError("Atlas Futures adapter requires the loopback market-events endpoint")
         if len(self.token) < 32:
             raise ValueError("Atlas read-only token is required and must contain at least 32 characters")
+
+    @staticmethod
+    def _canonical_event_symbol(event: dict, payload: dict) -> str:
+        venue = str(event.get("venue", "")).strip().lower()
+        raw = payload.get("symbol") or payload.get("instId") or event.get("symbol")
+        if not isinstance(raw, str) or not raw.strip():
+            raise FuturesMarketDataError("Atlas ticker symbol provenance is missing")
+        value = raw.strip().upper()
+        if venue == "okx" and value.endswith("-USDT-SWAP"):
+            value = value.removesuffix("-SWAP")
+        elif venue == "kucoin" and value.endswith("USDTM"):
+            value = value[:-1]
+            if value == "XBTUSDT":
+                value = "BTCUSDT"
+        value = re.sub(r"[-_/]", "", value)
+        try:
+            return normalize_futures_symbol(value)
+        except (TypeError, ValueError) as exc:
+            raise FuturesMarketDataError("Atlas ticker symbol provenance mismatch") from exc
 
     @staticmethod
     def _decimal(payload: dict, key: str, *, positive: bool = False) -> Decimal:
@@ -133,7 +153,7 @@ class AtlasFuturesEventAdapter:
             raise FuturesMarketDataError("Atlas has no fresh, non-backfill PIT candidate ticker")
         _, event, observed_at = max(candidates, key=lambda item: item[0])
         ticker = event.get("payload")
-        if not isinstance(ticker, dict) or ticker.get("symbol", normalized).replace("_", "").replace("-", "") != normalized:
+        if not isinstance(ticker, dict) or self._canonical_event_symbol(event, ticker) != normalized:
             raise FuturesMarketDataError("Atlas ticker symbol provenance mismatch")
         mark = self._decimal(ticker, "mark_price", positive=True)
         index = self._decimal(ticker, "index_price", positive=True)
