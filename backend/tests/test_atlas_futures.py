@@ -12,13 +12,24 @@ from app.market_data.futures import FuturesMarketDataError
 
 def _event(venue: str = "bitget", *, age_seconds: int = 2, backfill: bool = False) -> dict:
     available = datetime.now(UTC) - timedelta(seconds=age_seconds)
+    oi_values = {
+        "bitget": ("25", "BASE_ASSET", None),
+        "gate": ("2500", "CONTRACTS", "0.01"),
+        "kucoin": ("25000", "CONTRACTS", "0.001"),
+        "mexc": ("250000", "CONTRACTS", "0.0001"),
+        "okx": ("25", "BASE_ASSET", None),
+    }
+    raw_oi, oi_unit, contract_size = oi_values.get(venue, ("25", "", None))
+    payload = {"symbol": "BTCUSDT", "mark_price": "100", "index_price": "99.9",
+               "funding_rate": "0.0001", "open_interest": raw_oi,
+               "open_interest_unit": oi_unit, "next_funding_time_ms": None}
+    if contract_size is not None:
+        payload["contract_size_base"] = contract_size
     return {
         "event_id": "evt-1", "venue": venue, "symbol": "BTCUSDT", "market_type": "PERPETUAL",
         "kind": "TICKER", "received_at": available.isoformat(), "available_at": available.isoformat(),
         "observed_at": (available - timedelta(milliseconds=200)).isoformat(), "source": f"{venue}.ticker",
-        "is_backfill": backfill, "pit_candidate": not backfill,
-        "payload": {"symbol": "BTCUSDT", "mark_price": "100", "index_price": "99.9",
-                    "funding_rate": "0.0001", "open_interest": "25", "open_interest_unit": "BASE_ASSET", "next_funding_time_ms": None},
+        "is_backfill": backfill, "pit_candidate": not backfill, "payload": payload,
     }
 
 
@@ -96,10 +107,23 @@ async def test_atlas_futures_overview_fails_closed_when_clock_gate_blocks() -> N
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("venue", ["bitget", "gate", "kucoin", "mexc", "okx"])
-async def test_atlas_futures_overview_accepts_only_approved_venues_with_explicit_base_unit(venue):
+@pytest.mark.parametrize(("venue", "unit", "raw", "contract_size", "expected_base"), [
+    ("bitget", "BASE_ASSET", "25", None, "25"),
+    ("gate", "CONTRACTS", "2500", "0.01", "25.00"),
+    ("kucoin", "CONTRACTS", "25000", "0.001", "25.000"),
+    ("mexc", "CONTRACTS", "250000", "0.0001", "25.0000"),
+    ("okx", "BASE_ASSET", "25", None, "25"),
+])
+async def test_atlas_futures_overview_applies_documented_provider_oi_unit(
+    venue, unit, raw, contract_size, expected_base
+):
+    event = _event(venue)
+    event["payload"]["open_interest"] = raw
+    event["payload"]["open_interest_unit"] = unit
+    if contract_size is not None:
+        event["payload"]["contract_size_base"] = contract_size
     payload = {"schema": "atlas.market-events.read.v1", "status": "OK", "symbol": "BTCUSDT",
-               "market_type": "PERPETUAL", "events": [_event(venue)],
+               "market_type": "PERPETUAL", "events": [event],
                "execution_authorized": False, "risk_authorized": False}
     adapter = _adapter(payload)
     try:
@@ -107,8 +131,8 @@ async def test_atlas_futures_overview_accepts_only_approved_venues_with_explicit
     finally:
         await adapter._client.aclose()
     assert result.provider == f"atlas_market_data:{venue}"
-    assert result.open_interest == Decimal(25)
-    assert result.open_interest_value == Decimal(2500)
+    assert result.open_interest == Decimal(expected_base)
+    assert result.open_interest_value == Decimal(expected_base) * Decimal(100)
 
 
 @pytest.mark.anyio
@@ -129,19 +153,42 @@ async def test_open_interest_contracts_require_and_apply_contract_size():
 
 
 @pytest.mark.anyio
-async def test_usd_notional_open_interest_is_converted_to_base_quantity():
-    event = _event("okx")
-    event["payload"]["open_interest"] = "2500"
-    event["payload"]["open_interest_unit"] = "USD_NOTIONAL"
+@pytest.mark.parametrize(("venue", "unit"), [
+    ("gate", "BASE_ASSET"),
+    ("kucoin", "BASE_ASSET"),
+    ("mexc", "USD_NOTIONAL"),
+    ("bitget", "CONTRACTS"),
+    ("okx", "USD_NOTIONAL"),
+])
+async def test_provider_oi_unit_mismatch_fails_closed(venue, unit):
+    event = _event(venue)
+    event["payload"]["open_interest_unit"] = unit
+    event["payload"]["contract_size_base"] = "0.01"
     payload = {"schema": "atlas.market-events.read.v1", "status": "OK", "symbol": "BTCUSDT",
                "market_type": "PERPETUAL", "events": [event],
                "execution_authorized": False, "risk_authorized": False}
     adapter = _adapter(payload)
     try:
-        result = await adapter.fetch_overview("BTCUSDT")
+        with pytest.raises(FuturesMarketDataError, match="incompatible"):
+            await adapter.fetch_overview("BTCUSDT")
     finally:
         await adapter._client.aclose()
-    assert result.open_interest == Decimal(25)
+
+
+@pytest.mark.anyio
+async def test_contract_oi_without_verified_contract_size_fails_closed():
+    event = _event("gate")
+    event["payload"]["open_interest_unit"] = "CONTRACTS"
+    event["payload"].pop("contract_size_base", None)
+    payload = {"schema": "atlas.market-events.read.v1", "status": "OK", "symbol": "BTCUSDT",
+               "market_type": "PERPETUAL", "events": [event],
+               "execution_authorized": False, "risk_authorized": False}
+    adapter = _adapter(payload)
+    try:
+        with pytest.raises(FuturesMarketDataError, match="numeric field"):
+            await adapter.fetch_overview("BTCUSDT")
+    finally:
+        await adapter._client.aclose()
 
 
 @pytest.mark.anyio

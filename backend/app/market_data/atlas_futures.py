@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
+from typing import ClassVar
 from urllib.parse import urlsplit
 
 import httpx
@@ -19,6 +20,15 @@ class AtlasFuturesEventAdapter:
     timeout = 5.0
     max_event_age_seconds = 90
     approved_venues = frozenset({"bitget", "gate", "kucoin", "mexc", "okx"})
+    # Units are normalized by the upstream producer from each venue's documented
+    # public market-data fields. Never infer a unit from the numeric magnitude.
+    approved_oi_units: ClassVar[dict[str, frozenset[str]]] = {
+        "bitget": frozenset({"BASE_ASSET"}),
+        "gate": frozenset({"CONTRACTS"}),
+        "kucoin": frozenset({"CONTRACTS"}),
+        "mexc": frozenset({"CONTRACTS"}),
+        "okx": frozenset({"BASE_ASSET"}),
+    }
 
     def __init__(self, client: httpx.AsyncClient | None = None, *,
                  base_url: str | None = None, token: str | None = None) -> None:
@@ -160,17 +170,18 @@ class AtlasFuturesEventAdapter:
         funding = self._decimal(ticker, "funding_rate")
         raw_open_interest = self._decimal(ticker, "open_interest", positive=True)
         oi_unit = str(ticker.get("open_interest_unit", "")).strip().upper()
+        venue = str(event.get("venue", "")).lower()
+        allowed_units = self.approved_oi_units.get(venue, frozenset())
+        if oi_unit not in allowed_units:
+            expected = ", ".join(sorted(allowed_units)) or "no supported unit"
+            raise FuturesMarketDataError(
+                f"Atlas {venue} open-interest unit is missing or incompatible; expected {expected}"
+            )
         if oi_unit == "BASE_ASSET":
             open_interest = raw_open_interest
-        elif oi_unit == "USD_NOTIONAL":
-            open_interest = raw_open_interest / mark
-        elif oi_unit == "CONTRACTS":
+        else:  # CONTRACTS: the producer must attach verified per-contract base size.
             contract_size = self._decimal(ticker, "contract_size_base", positive=True)
             open_interest = raw_open_interest * contract_size
-        else:
-            raise FuturesMarketDataError(
-                "Atlas open-interest unit is missing or unsupported; expected BASE_ASSET, USD_NOTIONAL or CONTRACTS with contract_size_base"
-            )
         next_raw = ticker.get("next_funding_time_ms")
         try:
             next_funding = datetime.fromtimestamp(int(next_raw) / 1000, tz=UTC) if next_raw else None
