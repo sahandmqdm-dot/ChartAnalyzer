@@ -141,7 +141,7 @@ async def test_usd_notional_open_interest_is_converted_to_base_quantity():
         result = await adapter.fetch_overview("BTCUSDT")
     finally:
         await adapter._client.aclose()
-    assert result.open_interest == Decimal("25")
+    assert result.open_interest == Decimal(25)
 
 
 @pytest.mark.anyio
