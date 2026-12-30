@@ -110,7 +110,6 @@ async def test_atlas_futures_overview_fails_closed_when_clock_gate_blocks() -> N
 @pytest.mark.parametrize(("venue", "unit", "raw", "contract_size", "expected_base"), [
     ("bitget", "BASE_ASSET", "25", None, "25"),
     ("gate", "CONTRACTS", "2500", "0.01", "25.00"),
-    ("kucoin", "CONTRACTS", "25000", "0.001", "25.000"),
     ("mexc", "CONTRACTS", "250000", "0.0001", "25.0000"),
     ("okx", "BASE_ASSET", "25", None, "25"),
 ])
@@ -155,7 +154,7 @@ async def test_open_interest_contracts_require_and_apply_contract_size():
 @pytest.mark.anyio
 @pytest.mark.parametrize(("venue", "unit"), [
     ("gate", "BASE_ASSET"),
-    ("kucoin", "BASE_ASSET"),
+    ("kucoin", "CONTRACTS"),
     ("mexc", "USD_NOTIONAL"),
     ("bitget", "CONTRACTS"),
     ("okx", "USD_NOTIONAL"),
@@ -224,10 +223,16 @@ def test_atlas_adapter_requires_readonly_bearer_token():
         AtlasFuturesEventAdapter(httpx.AsyncClient(), token="")
 
 
+def test_kucoin_native_symbol_normalizes_even_while_oi_unit_is_blocked():
+    event = _event("kucoin")
+    event["symbol"] = "XBTUSDTM"
+    payload = {"symbol": "XBTUSDTM"}
+    assert AtlasFuturesEventAdapter._canonical_event_symbol(event, payload) == "BTCUSDT"
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(("venue", "raw_symbol"), [
     ("okx", "BTC-USDT-SWAP"),
-    ("kucoin", "XBTUSDTM"),
     ("gate", "BTC_USDT"),
     ("mexc", "BTC_USDT"),
 ])

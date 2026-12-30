@@ -25,7 +25,8 @@ class AtlasFuturesEventAdapter:
     approved_oi_units: ClassVar[dict[str, frozenset[str]]] = {
         "bitget": frozenset({"BASE_ASSET"}),
         "gate": frozenset({"CONTRACTS"}),
-        "kucoin": frozenset({"CONTRACTS"}),
+        # KuCoin OI endpoint response docs do not explicitly define this field unit.
+        "kucoin": frozenset(),
         "mexc": frozenset({"CONTRACTS"}),
         "okx": frozenset({"BASE_ASSET"}),
     }
