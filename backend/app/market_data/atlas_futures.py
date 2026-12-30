@@ -17,6 +17,7 @@ class AtlasFuturesEventAdapter:
     name = "atlas_market_data"
     timeout = 5.0
     max_event_age_seconds = 90
+    approved_venues = frozenset({"bitget", "gate", "kucoin", "mexc", "okx"})
 
     def __init__(self, client: httpx.AsyncClient | None = None, *,
                  base_url: str | None = None, token: str | None = None) -> None:
@@ -27,8 +28,8 @@ class AtlasFuturesEventAdapter:
         if (parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
                 or parsed.path != "/api/v1/market-data/events" or parsed.query or parsed.fragment):
             raise ValueError("Atlas Futures adapter requires the loopback market-events endpoint")
-        if self.token and len(self.token) < 32:
-            raise ValueError("Atlas read-only token must contain at least 32 characters")
+        if len(self.token) < 32:
+            raise ValueError("Atlas read-only token is required and must contain at least 32 characters")
 
     @staticmethod
     def _decimal(payload: dict, key: str, *, positive: bool = False) -> Decimal:
@@ -110,7 +111,7 @@ class AtlasFuturesEventAdapter:
         now = datetime.now(UTC)
         candidates = []
         for row in rows:
-            if not isinstance(row, dict) or row.get("venue") not in {"bitget", "bybit"}:
+            if not isinstance(row, dict) or row.get("venue") not in self.approved_venues:
                 continue
             if row.get("kind") != "TICKER" or row.get("is_backfill") is not False or row.get("pit_candidate") is not True:
                 continue
@@ -137,7 +138,19 @@ class AtlasFuturesEventAdapter:
         mark = self._decimal(ticker, "mark_price", positive=True)
         index = self._decimal(ticker, "index_price", positive=True)
         funding = self._decimal(ticker, "funding_rate")
-        open_interest = self._decimal(ticker, "open_interest", positive=True)
+        raw_open_interest = self._decimal(ticker, "open_interest", positive=True)
+        oi_unit = str(ticker.get("open_interest_unit", "")).strip().upper()
+        if oi_unit == "BASE_ASSET":
+            open_interest = raw_open_interest
+        elif oi_unit == "USD_NOTIONAL":
+            open_interest = raw_open_interest / mark
+        elif oi_unit == "CONTRACTS":
+            contract_size = self._decimal(ticker, "contract_size_base", positive=True)
+            open_interest = raw_open_interest * contract_size
+        else:
+            raise FuturesMarketDataError(
+                "Atlas open-interest unit is missing or unsupported; expected BASE_ASSET, USD_NOTIONAL or CONTRACTS with contract_size_base"
+            )
         next_raw = ticker.get("next_funding_time_ms")
         try:
             next_funding = datetime.fromtimestamp(int(next_raw) / 1000, tz=UTC) if next_raw else None

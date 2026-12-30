@@ -18,7 +18,7 @@ def _event(venue: str = "bitget", *, age_seconds: int = 2, backfill: bool = Fals
         "observed_at": (available - timedelta(milliseconds=200)).isoformat(), "source": f"{venue}.ticker",
         "is_backfill": backfill, "pit_candidate": not backfill,
         "payload": {"symbol": "BTCUSDT", "mark_price": "100", "index_price": "99.9",
-                    "funding_rate": "0.0001", "open_interest": "25", "next_funding_time_ms": None},
+                    "funding_rate": "0.0001", "open_interest": "25", "open_interest_unit": "BASE_ASSET", "next_funding_time_ms": None},
     }
 
 
@@ -39,6 +39,7 @@ def _adapter(payload: dict, *, clock_blocked: bool = False) -> AtlasFuturesEvent
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.params["symbol"] == "BTCUSDT"
         assert request.url.params["kind"] == "TICKER"
+        assert request.headers["Authorization"] == "Bearer " + "t" * 40
         return httpx.Response(200, json=payload)
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     return AtlasFuturesEventAdapter(client, token="t" * 40)
@@ -47,7 +48,7 @@ def _adapter(payload: dict, *, clock_blocked: bool = False) -> AtlasFuturesEvent
 @pytest.mark.anyio
 async def test_atlas_futures_overview_uses_fresh_canonical_ticker() -> None:
     payload = {"schema": "atlas.market-events.read.v1", "status": "OK", "symbol": "BTCUSDT",
-               "market_type": "PERPETUAL", "events": [_event("bitget"), _event("bybit", age_seconds=3)],
+               "market_type": "PERPETUAL", "events": [_event("bitget"), _event("gate", age_seconds=3)],
                "execution_authorized": False, "risk_authorized": False}
     adapter = _adapter(payload)
     try:
@@ -92,3 +93,85 @@ async def test_atlas_futures_overview_fails_closed_when_clock_gate_blocks() -> N
             await adapter.fetch_overview("BTCUSDT")
     finally:
         await adapter._client.aclose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("venue", ["bitget", "gate", "kucoin", "mexc", "okx"])
+async def test_atlas_futures_overview_accepts_only_approved_venues_with_explicit_base_unit(venue):
+    payload = {"schema": "atlas.market-events.read.v1", "status": "OK", "symbol": "BTCUSDT",
+               "market_type": "PERPETUAL", "events": [_event(venue)],
+               "execution_authorized": False, "risk_authorized": False}
+    adapter = _adapter(payload)
+    try:
+        result = await adapter.fetch_overview("BTCUSDT")
+    finally:
+        await adapter._client.aclose()
+    assert result.provider == f"atlas_market_data:{venue}"
+    assert result.open_interest == Decimal(25)
+    assert result.open_interest_value == Decimal(2500)
+
+
+@pytest.mark.anyio
+async def test_open_interest_contracts_require_and_apply_contract_size():
+    event = _event("gate")
+    event["payload"]["open_interest"] = "2500"
+    event["payload"]["open_interest_unit"] = "CONTRACTS"
+    event["payload"]["contract_size_base"] = "0.01"
+    payload = {"schema": "atlas.market-events.read.v1", "status": "OK", "symbol": "BTCUSDT",
+               "market_type": "PERPETUAL", "events": [event],
+               "execution_authorized": False, "risk_authorized": False}
+    adapter = _adapter(payload)
+    try:
+        result = await adapter.fetch_overview("BTCUSDT")
+    finally:
+        await adapter._client.aclose()
+    assert result.open_interest == Decimal("25.00")
+
+
+@pytest.mark.anyio
+async def test_usd_notional_open_interest_is_converted_to_base_quantity():
+    event = _event("okx")
+    event["payload"]["open_interest"] = "2500"
+    event["payload"]["open_interest_unit"] = "USD_NOTIONAL"
+    payload = {"schema": "atlas.market-events.read.v1", "status": "OK", "symbol": "BTCUSDT",
+               "market_type": "PERPETUAL", "events": [event],
+               "execution_authorized": False, "risk_authorized": False}
+    adapter = _adapter(payload)
+    try:
+        result = await adapter.fetch_overview("BTCUSDT")
+    finally:
+        await adapter._client.aclose()
+    assert result.open_interest == Decimal("25")
+
+
+@pytest.mark.anyio
+async def test_unknown_open_interest_unit_fails_closed():
+    event = _event("mexc")
+    del event["payload"]["open_interest_unit"]
+    payload = {"schema": "atlas.market-events.read.v1", "status": "OK", "symbol": "BTCUSDT",
+               "market_type": "PERPETUAL", "events": [event],
+               "execution_authorized": False, "risk_authorized": False}
+    adapter = _adapter(payload)
+    try:
+        with pytest.raises(FuturesMarketDataError, match="open-interest unit"):
+            await adapter.fetch_overview("BTCUSDT")
+    finally:
+        await adapter._client.aclose()
+
+
+@pytest.mark.anyio
+async def test_bybit_is_not_in_the_approved_atlas_confirmation_venue_set():
+    payload = {"schema": "atlas.market-events.read.v1", "status": "OK", "symbol": "BTCUSDT",
+               "market_type": "PERPETUAL", "events": [_event("bybit")],
+               "execution_authorized": False, "risk_authorized": False}
+    adapter = _adapter(payload)
+    try:
+        with pytest.raises(FuturesMarketDataError, match="no fresh"):
+            await adapter.fetch_overview("BTCUSDT")
+    finally:
+        await adapter._client.aclose()
+
+
+def test_atlas_adapter_requires_readonly_bearer_token():
+    with pytest.raises(ValueError, match="required"):
+        AtlasFuturesEventAdapter(httpx.AsyncClient(), token="")

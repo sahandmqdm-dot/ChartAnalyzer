@@ -48,6 +48,7 @@ def test_mark_price_registry_returns_bybit_adapter(monkeypatch):
 
 def test_okx_is_selected_for_overview_history_and_mark_price(monkeypatch):
     monkeypatch.setattr(settings, "futures_market_data_provider", "okx_linear")
+    monkeypatch.setattr(settings, "atlas_readonly_token", "t" * 40)
     assert isinstance(get_futures_provider(), OKXLinearFuturesAdapter)
     assert isinstance(get_futures_history_provider(), OKXLinearFuturesHistoryAdapter)
     assert isinstance(get_mark_price_provider(), OKXLinearMarkPriceAdapter)
@@ -59,6 +60,7 @@ def test_atlas_futures_overview_can_be_enabled_without_changing_history_provider
 
     monkeypatch.setattr(settings, "atlas_futures_overview_enabled", True)
     monkeypatch.setattr(settings, "futures_market_data_provider", "okx_linear")
+    monkeypatch.setattr(settings, "atlas_readonly_token", "t" * 40)
     assert isinstance(get_futures_provider(), AtlasFuturesEventAdapter)
     assert isinstance(get_futures_history_provider(), OKXLinearFuturesHistoryAdapter)
     assert isinstance(get_mark_price_provider(), OKXLinearMarkPriceAdapter)
