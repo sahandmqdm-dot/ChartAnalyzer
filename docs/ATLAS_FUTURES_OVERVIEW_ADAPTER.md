@@ -2,7 +2,34 @@
 
 ## Scope
 
-`AtlasFuturesEventAdapter` is an opt-in, read-only replacement for the Futures overview provider. It consumes Atlas canonical `TICKER` events only; it does not call an exchange API. It accepts fresh, non-backfill events only from the approved confirmation venues Bitget, Gate, KuCoin, MEXC and OKX, preserves the event's `observed_at`, and rejects data older than 90 seconds or any response without a passing embedded Clock Authority ingestion gate. Bybit is deliberately excluded from this approved list. Every accepted ticker must carry an explicit `payload.open_interest_unit`: `BASE_ASSET`, `USD_NOTIONAL`, or `CONTRACTS`. Contract-count values additionally require a positive `contract_size_base`; USD notional is divided by mark price; base quantity is used as-is. Missing or unknown units fail closed. Atlas-side venue adapters must populate these normalized fields from verified exchange contract metadata before the event is eligible for this consumer; the ChartAnalyzer adapter does not infer a contract multiplier.
+`AtlasFuturesEventAdapter` is an opt-in, read-only replacement for the Futures overview provider. It consumes Atlas canonical `TICKER` events only; it does not call an exchange API. It accepts fresh, non-backfill Bitget, Gate, KuCoin, MEXC and OKX events, preserves the event's `observed_at`, and rejects data older than 90 seconds or any response without a passing embedded Clock Authority ingestion gate. Bybit and Binance are not in the approved external-confirmation venue set.
+
+## Open-interest normalization contract
+
+The adapter's canonical `open_interest` is always expressed in **base-asset quantity**. The upstream producer must normalize each venue's documented source field and attach `open_interest_unit`; the consumer never infers units from magnitude or from a generic field name. The accepted provider/unit matrix is deliberately narrow:
+
+| Venue | Official public source field | Source unit | Canonical producer metadata | Required contract metadata |
+|---|---|---|---|---|
+| Bitget | UTA `openInterest` (v3) or classic `size` (v2) | Base currency / coin quantity | `BASE_ASSET` | None |
+| Gate | Futures ticker `open_interest` | Contracts | `CONTRACTS` | `contract_size_base` from the same USDT contract's `quanto_multiplier`; only verified direct linear contracts |
+| KuCoin | Futures OI endpoint `openInterest` | Unit is not explicit in the endpoint response schema | **Blocked** | No unit is accepted until endpoint-level evidence or producer conformance proves the unit; only then may matching active-contract `multiplier` be used, with `quoteCurrency=USDT`, `settleCurrency=USDT`, `isInverse=false`, `expireDate=null`, and Open status |
+| MEXC | Futures ticker `holdVol` | Contracts | `CONTRACTS` | `contract_size_base` from matching contract detail `contractSize` |
+| OKX | Public OI `oiCcy` | Base currency | `BASE_ASSET` | None; do not substitute `oiUsd` because its USD denomination is not guaranteed to match a USDT mark-price basis |
+
+The allowlist is based on the official API documentation: [Bitget derivatives market data](https://www.bitget.com/docs/catalog/market/derivatives), [Gate API v4 futures](https://www.gate.com/docs/developers/apiv4/en/futures/), [KuCoin futures OI](https://www.kucoin.com/docs-new/rest/ua/get-futures-open-interset) and [contract specifications](https://www.kucoin.com/docs-new/rest/futures-trading/market-data/get-all-symbols), [MEXC ticker](https://www.mexc.io/api-docs/futures/market-endpoints/get-ticker-contract-market-data) and [contract detail](https://www.mexc.io/api-docs/futures/market-endpoints/get-contract-info), and [OKX public OI](https://www.okx.com/docs-v5/en/?language=shell).
+
+**Important limitation:** the KuCoin OI endpoint schema itself does not explicitly state the unit in its response-field description. The contracts interpretation is corroborated by KuCoin's published futures contract details, but production producer conformance must still be verified against the exact active contract metadata and symbol. These tests use documented synthetic fixtures; they do not prove that a running Atlas producer currently emits correct metadata. Missing or venue-incompatible units, or missing/invalid contract multipliers, fail closed. Gate's `open_interest` is a contract count and must never be multiplied directly by mark price. OKX `oiUsd` is intentionally not accepted as the canonical base-quantity input; use `oiCcy` instead to avoid silently mixing USD notional with a USDT-denominated mark price.
+
+
+## Read-only Atlas producer source audit (2026-12-30)
+
+A source-only inspection of the isolated Atlas market-events PR #10 worktree found:
+
+- **Bitget:** `fetch_current_derivatives_metrics` reads the v2 ticker's `holdingAmount`. Bitget documents this field as current positions in base coin, so it is a candidate source for `BASE_ASSET`. The current method returns the numeric field without attaching the canonical OI unit metadata; the producer contract still needs to emit it explicitly.
+- **OKX:** `fetch_current_derivatives_metrics` currently evaluates `oiCcy or oi`. OKX documents `oiCcy` as base-currency quantity but `oi` as number of contracts. Falling back from a missing `oiCcy` to `oi` silently changes units and is not safe for a base-quantity consumer. A future producer fix must either require `oiCcy` or convert `oi` with verified instrument contract metadata and emit explicit unit provenance.
+- **Gate, KuCoin and MEXC:** no dedicated exchange market-data adapter modules were present in the inspected Atlas PR #10 worktree. Their ChartAnalyzer venue allowlist entries are therefore contract support only, not evidence that Atlas currently produces their OI events.
+
+This was a read-only source audit; no collector or producer was modified. These findings do not establish the behavior of a running collector or live exchange response. Until producer-side normalization and metadata are implemented and tested, the consumer's fail-closed checks remain mandatory.
 
 ## Enablement
 
