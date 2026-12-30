@@ -6,13 +6,13 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.auth import csrf_check, current_user
 from app.market_data.futures_routes import get_futures_provider
+from app.market_data.futures_scope import normalize_futures_symbol
 from app.market_data.liquidation_repository import (
     aggregate_liquidation_events,
     aggregate_liquidation_price_bands,
     list_recent_liquidation_events,
 )
 from app.market_data.liquidation_stream import get_collector
-from app.market_data.symbol import Symbol
 
 router = APIRouter(prefix="/api/v1/derivatives", tags=["derivatives"])
 
@@ -35,7 +35,7 @@ async def start_liquidation_stream(
     current_user(request)
     csrf_check(request)
     try:
-        normalized = str(Symbol(symbol))
+        normalized = normalize_futures_symbol(symbol)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     collector = _collector_for(normalized)
@@ -52,7 +52,7 @@ async def liquidation_snapshot(
     """Return durable recent events when PostgreSQL is available, otherwise the memory snapshot."""
     current_user(request)
     try:
-        normalized = str(Symbol(symbol))
+        normalized = normalize_futures_symbol(symbol)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     collector = _collector_for(normalized)
@@ -82,7 +82,7 @@ async def stop_liquidation_stream(
     current_user(request)
     csrf_check(request)
     try:
-        normalized = str(Symbol(symbol))
+        normalized = normalize_futures_symbol(symbol)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     collector = _collector_for(normalized)
@@ -109,7 +109,7 @@ async def liquidation_heatmap(
     """Aggregate observed liquidation events from PostgreSQL into time/price cells."""
     current_user(request)
     try:
-        normalized = str(Symbol(symbol))
+        normalized = normalize_futures_symbol(symbol)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -164,7 +164,7 @@ async def liquidation_clusters(
     """Detect contiguous price bands with elevated observed liquidation notional."""
     current_user(request)
     try:
-        normalized = str(Symbol(symbol))
+        normalized = normalize_futures_symbol(symbol)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

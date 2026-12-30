@@ -23,6 +23,10 @@ def _validate_provider() -> None:
 
 def get_futures_provider() -> FuturesMarketDataProvider:
     """Construct the configured futures overview provider."""
+    if settings.atlas_futures_overview_enabled:
+        from app.market_data.atlas_futures import AtlasFuturesEventAdapter
+
+        return AtlasFuturesEventAdapter()
     _validate_provider()
     if settings.futures_market_data_provider == "okx_linear":
         return OKXLinearFuturesAdapter()

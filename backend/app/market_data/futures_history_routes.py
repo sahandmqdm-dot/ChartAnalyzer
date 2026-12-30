@@ -4,7 +4,7 @@ from app.auth import current_user
 from app.market_data.cache import AsyncTTLCache
 from app.market_data.futures import FuturesMarketDataError
 from app.market_data.futures_registry import get_futures_history_provider
-from app.market_data.symbol import Symbol
+from app.market_data.futures_scope import normalize_futures_symbol
 
 router = APIRouter(prefix="/api/v1/derivatives", tags=["derivatives"])
 _history_cache: AsyncTTLCache = AsyncTTLCache(ttl_seconds=60, max_entries=256)
@@ -21,7 +21,7 @@ async def futures_history(
     """Return historical funding, open-interest, and global long/short series."""
     current_user(request)
     try:
-        normalized = str(Symbol(symbol))
+        normalized = normalize_futures_symbol(symbol)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if period not in _PERIODS:

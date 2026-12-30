@@ -7,7 +7,7 @@ from app.market_data.futures import (
     FuturesMarketDataProvider,
 )
 from app.market_data.futures_registry import get_futures_provider
-from app.market_data.symbol import Symbol
+from app.market_data.futures_scope import normalize_futures_symbol
 
 router = APIRouter(prefix="/api/v1/derivatives", tags=["derivatives"])
 _overview_cache: AsyncTTLCache = AsyncTTLCache(ttl_seconds=10, max_entries=256)
@@ -22,7 +22,7 @@ async def futures_overview(
     """Return public linear-perpetual market context; no trading endpoints are exposed."""
     market_data_access(request)
     try:
-        normalized_symbol = str(Symbol(symbol))
+        normalized_symbol = normalize_futures_symbol(symbol)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
