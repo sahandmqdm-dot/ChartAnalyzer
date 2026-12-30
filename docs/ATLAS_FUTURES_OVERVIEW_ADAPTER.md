@@ -20,6 +20,17 @@ The allowlist is based on the official API documentation: [Bitget derivatives ma
 
 **Important limitation:** the KuCoin OI endpoint schema itself does not explicitly state the unit in its response-field description. The contracts interpretation is corroborated by KuCoin's published futures contract details, but production producer conformance must still be verified against the exact active contract metadata and symbol. These tests use documented synthetic fixtures; they do not prove that a running Atlas producer currently emits correct metadata. Missing or venue-incompatible units, or missing/invalid contract multipliers, fail closed. Gate's `open_interest` is a contract count and must never be multiplied directly by mark price. OKX `oiUsd` is intentionally not accepted as the canonical base-quantity input; use `oiCcy` instead to avoid silently mixing USD notional with a USDT-denominated mark price.
 
+
+## Read-only Atlas producer source audit (2026-12-30)
+
+A source-only inspection of the isolated Atlas market-events PR #10 worktree found:
+
+- **Bitget:** `fetch_current_derivatives_metrics` reads the v2 ticker's `holdingAmount`. Bitget documents this field as current positions in base coin, so it is a candidate source for `BASE_ASSET`. The current method returns the numeric field without attaching the canonical OI unit metadata; the producer contract still needs to emit it explicitly.
+- **OKX:** `fetch_current_derivatives_metrics` currently evaluates `oiCcy or oi`. OKX documents `oiCcy` as base-currency quantity but `oi` as number of contracts. Falling back from a missing `oiCcy` to `oi` silently changes units and is not safe for a base-quantity consumer. A future producer fix must either require `oiCcy` or convert `oi` with verified instrument contract metadata and emit explicit unit provenance.
+- **Gate, KuCoin and MEXC:** no dedicated exchange market-data adapter modules were present in the inspected Atlas PR #10 worktree. Their ChartAnalyzer venue allowlist entries are therefore contract support only, not evidence that Atlas currently produces their OI events.
+
+This was a read-only source audit; no collector or producer was modified. These findings do not establish the behavior of a running collector or live exchange response. Until producer-side normalization and metadata are implemented and tested, the consumer's fail-closed checks remain mandatory.
+
 ## Enablement
 
 Set `ATLAS_FUTURES_OVERVIEW_ENABLED=true` in the ChartAnalyzer backend environment, ensure `ATLAS_MARKET_DATA_URL` targets the loopback route `http://127.0.0.1:8766/api/v1/market-data/events`, and configure `ATLAS_READONLY_TOKEN` with a dedicated random read-only Bearer token of at least 32 characters; the adapter refuses to start without it. Restart ChartAnalyzer after configuration. The default remains disabled until the canonical Clock Authority gate is healthy.
